@@ -1,6 +1,6 @@
 # Hệ thống giám sát cảm biến IoT
 
-Ứng dụng quản lý cảm biến, mô phỏng số đo và đưa số liệu vào RabbitMQ trước khi consumer xử lý. Dữ liệu cảm biến và số đo đã xử lý được lưu cục bộ.
+Ứng dụng quản lý cảm biến, mô phỏng số đo và đưa số liệu vào RabbitMQ trước khi Worker kiểm tra ngưỡng và lưu kết quả vào PostgreSQL. Thông tin cấu hình cảm biến tiếp tục được lưu cục bộ trong JSON.
 
 ## Yêu cầu
 
@@ -17,7 +17,7 @@
 
    Chờ container `rabbitmq` chuyển sang trạng thái `healthy` (`docker compose ps`) trước khi chạy ứng dụng.
 
-2. Cài package Node.js (chỉ cần làm lần đầu hoặc sau khi đổi dependencies):
+2. Chờ RabbitMQ và PostgreSQL chuyển sang trạng thái `healthy` (`docker compose ps`), rồi cài package Node.js (chỉ cần làm lần đầu hoặc sau khi đổi dependencies):
 
    ```powershell
    npm install
@@ -29,12 +29,13 @@
    npm start
    ```
 
-4. Mở [http://localhost:3000](http://localhost:3000). RabbitMQ Management có tại [http://localhost:15672](http://localhost:15672) với tài khoản phát triển `sensorhub` / `sensorhub-local`.
+4. Mở [http://localhost:3000](http://localhost:3000). RabbitMQ Management có tại [http://localhost:15673](http://localhost:15673) với tài khoản phát triển `sensorhub` / `sensorhub-local`.
 
-Ứng dụng mặc định kết nối `amqp://sensorhub:sensorhub-local@localhost:5672`. Có thể cấu hình `RABBITMQ_URL` và `PORT` bằng biến môi trường. Ví dụ trong PowerShell:
+Docker Compose ánh xạ RabbitMQ sang cổng `5673`, giao diện quản lý sang `15673`, và PostgreSQL sang `5433` trên máy chủ cục bộ để tránh xung đột với dịch vụ đang dùng các cổng mặc định. Ứng dụng mặc định kết nối `amqp://sensorhub:sensorhub-local@localhost:5673` và `postgres://sensorhub:sensorhub-local@localhost:5433/sensorhub`. Có thể cấu hình `RABBITMQ_URL`, `DATABASE_URL` và `PORT` bằng biến môi trường. Ví dụ trong PowerShell:
 
 ```powershell
-$env:RABBITMQ_URL = "amqp://sensorhub:sensorhub-local@localhost:5672"
+$env:RABBITMQ_URL = "amqp://sensorhub:sensorhub-local@localhost:5673"
+$env:DATABASE_URL = "postgres://sensorhub:sensorhub-local@localhost:5433/sensorhub"
 $env:PORT = "3000"
 npm start
 ```
@@ -44,10 +45,12 @@ Nhấn **Ctrl + C** để dừng ứng dụng. Dừng broker bằng `docker comp
 ## Hàng đợi và xử lý lỗi
 
 - Producer gửi JSON bền vững vào `sensor.readings`; API trả `202 Accepted` khi RabbitMQ xác nhận đã nhận thông điệp.
-- Consumer (Monitor Worker) hiện chạy cùng tiến trình ứng dụng, xử lý tuần tự và idempotent theo `messageId`, kiểm tra sensor/đơn vị/giá trị rồi lưu tối đa 500 số đo gần nhất cho mỗi cảm biến vào `data/readings.json`.
+- Consumer (Monitor Worker) chạy cùng tiến trình ứng dụng, xử lý tuần tự và idempotent theo `messageId`, kiểm tra cảm biến/đơn vị/giá trị, so sánh ngưỡng và ghi số đo cùng trạng thái vào bảng PostgreSQL `sensor_readings`.
+- Giá trị bằng ngưỡng được xem là `normal`; thấp hơn `minThreshold` là `below_threshold`; cao hơn `maxThreshold` là `above_threshold`. Mỗi cảm biến giữ tối đa 500 số đo gần nhất.
+- Khi khởi động lần đầu sau nâng cấp, dữ liệu cũ trong `data/readings.json` được nhập vào PostgreSQL một lần. Thông tin cảm biến vẫn được lưu trong `data/sensors.json`.
 - Lỗi xử lý tạm thời được chuyển qua hàng đợi retry với độ trễ 5 giây, tối đa 3 lần retry; sau đó thông điệp được đưa vào `sensor.readings.dead`.
 - Thông điệp sai định dạng hoặc không hợp lệ được chuyển thẳng vào dead-letter queue. Có thể kiểm tra queue và thông điệp tại RabbitMQ Management.
-- Nếu broker chưa chạy hoặc URL kết nối sai, ứng dụng dừng khởi động và in lỗi kết nối; hãy khởi động RabbitMQ rồi chạy lại.
+- Nếu RabbitMQ hoặc PostgreSQL chưa chạy hay URL kết nối sai, ứng dụng dừng khởi động và in lỗi kết nối; hãy khởi động cả hai dịch vụ rồi chạy lại.
 
 ## REST API
 
@@ -59,7 +62,7 @@ Nhấn **Ctrl + C** để dừng ứng dụng. Dừng broker bằng `docker comp
 | `PUT` | `/sensors/{id}` | Cập nhật cảm biến |
 | `DELETE` | `/sensors/{id}` | Xóa cảm biến |
 | `POST` | `/sensors/{id}/readings` | Đưa một số đo vào RabbitMQ |
-| `GET` | `/sensors/{id}/readings?limit=20` | Lấy số đo đã xử lý gần nhất |
+| `GET` | `/sensors/{id}/readings?limit=20` | Lấy số đo và trạng thái ngưỡng đã xử lý từ PostgreSQL |
 
 Tạo/cập nhật cảm biến cần `code`, `name`, `type`, `unit`, `location`. Ngưỡng nhận số hoặc `null`; ngưỡng dưới phải nhỏ hơn ngưỡng trên. Mã cảm biến không phân biệt chữ hoa/chữ thường và phải duy nhất.
 
@@ -75,7 +78,7 @@ Gửi số đo bằng JSON `{"value": 25.4}`. Ví dụ phản hồi `202`:
 }
 ```
 
-Thông điệp chỉ xuất hiện trong `GET /sensors/{id}/readings` sau khi consumer xử lý thành công. Giao diện **Mô phỏng dữ liệu** hỗ trợ nhiều cảm biến và chu kỳ gửi 1, 5, 10, 30 hoặc 60 giây.
+Thông điệp chỉ xuất hiện trong `GET /sensors/{id}/readings` sau khi consumer xử lý thành công; mỗi dòng có `thresholdStatus`. Giao diện **Mô phỏng dữ liệu** hỗ trợ nhiều cảm biến và chu kỳ gửi 1, 5, 10, 30 hoặc 60 giây.
 
 ## Kiểm tra
 

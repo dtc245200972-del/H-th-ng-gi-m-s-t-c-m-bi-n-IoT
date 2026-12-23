@@ -5,8 +5,8 @@ services:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-sensorhub}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:-sensorhub-local}
     ports:
-      - "127.0.0.1:5672:5672"
-      - "127.0.0.1:15672:15672"
+      - "127.0.0.1:5673:5672"
+      - "127.0.0.1:15673:15672"
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
@@ -14,6 +14,22 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-sensorhub}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-sensorhub-local}
+      POSTGRES_DB: ${POSTGRES_DB:-sensorhub}
+    ports:
+      - "127.0.0.1:5433:5432"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
 
 volumes:
   rabbitmq-data:
+  postgres-data:

@@ -2,15 +2,22 @@ const http = require("node:http");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
-const { connectMessageQueue, InvalidMessageError } = require("./queue");
+const { connectMessageQueue } = require("./queue");
+const {
+  closeDatabase,
+  deleteReadings,
+  getReadings,
+  initializeDatabase,
+  migrateLegacyReadings,
+  saveReading,
+} = require("./database");
+const { classifyReading, createReadingProcessor } = require("./worker");
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.join(__dirname, "data");
 const DATA_FILE = path.join(DATA_DIR, "sensors.json");
-const READINGS_FILE = path.join(DATA_DIR, "readings.json");
 const PUBLIC_DIR = path.join(__dirname, "public");
 const MAX_BODY_BYTES = 1024 * 1024;
-const MAX_READINGS_PER_SENSOR = 500;
 const MIME_TYPES = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -20,7 +27,6 @@ const SENSOR_FIELDS = ["code", "name", "type", "unit", "location"];
 const STATUSES = ["online", "offline"];
 
 let sensors = [];
-let readingsBySensor = {};
 let pendingWrite = Promise.resolve();
 let messageQueue;
 
@@ -115,50 +121,6 @@ function saveSensors() {
   return saveJsonFile(DATA_FILE, sensors);
 }
 
-function saveReadings() {
-  return saveJsonFile(READINGS_FILE, readingsBySensor);
-}
-
-async function processQueuedReading(input) {
-  if (!input || typeof input !== "object" || Array.isArray(input)) {
-    throw new InvalidMessageError("Reading payload must be a JSON object.");
-  }
-  if (typeof input.messageId !== "string" || !input.messageId || input.messageId.length > 100) {
-    throw new InvalidMessageError("Reading messageId is missing or invalid.");
-  }
-  if (typeof input.sensorId !== "string" || !input.sensorId) {
-    throw new InvalidMessageError("Reading sensorId is missing or invalid.");
-  }
-  if (typeof input.value !== "number" || !Number.isFinite(input.value)) {
-    throw new InvalidMessageError("Reading value must be a finite number.");
-  }
-  if (typeof input.recordedAt !== "string" || !Number.isFinite(Date.parse(input.recordedAt))) {
-    throw new InvalidMessageError("Reading recordedAt must be a valid date.");
-  }
-
-  const sensor = sensors.find((item) => item.id === input.sensorId);
-  if (!sensor) throw new InvalidMessageError(`Sensor ${input.sensorId} no longer exists.`);
-  if (input.unit !== sensor.unit) {
-    throw new InvalidMessageError(`Reading unit does not match sensor ${sensor.code}.`);
-  }
-
-  const sensorReadings = readingsBySensor[input.sensorId] || [];
-  if (sensorReadings.some((reading) => reading.id === input.messageId)) return;
-
-  const reading = {
-    id: input.messageId,
-    value: input.value,
-    unit: sensor.unit,
-    recordedAt: input.recordedAt,
-  };
-  sensorReadings.push(reading);
-  readingsBySensor[input.sensorId] = sensorReadings.slice(-MAX_READINGS_PER_SENSOR);
-  sensor.status = "online";
-  sensor.lastSeenAt = reading.recordedAt;
-  await Promise.all([saveReadings(), saveSensors()]);
-  console.log(`Processed sensor reading ${reading.id} for ${sensor.code}.`);
-}
-
 async function serveStatic(request, response, pathname) {
   if (request.method !== "GET" && request.method !== "HEAD") {
     sendJson(response, 405, { error: "Method not allowed." });
@@ -219,8 +181,8 @@ async function handleRequest(request, response) {
         sendJson(response, 400, { error: "limit must be an integer between 1 and 100." });
         return;
       }
-      const readings = readingsBySensor[id] || [];
-      sendJson(response, 200, readings.slice(-requestedLimit));
+      const readings = await getReadings(id, requestedLimit);
+      sendJson(response, 200, readings);
       return;
     }
 
@@ -337,8 +299,7 @@ async function handleRequest(request, response) {
 
   if (request.method === "DELETE") {
     sensors.splice(sensorIndex, 1);
-    delete readingsBySensor[id];
-    await Promise.all([saveSensors(), saveReadings()]);
+    await Promise.all([saveSensors(), deleteReadings(id)]);
     response.writeHead(204);
     response.end();
     return;
@@ -357,17 +318,13 @@ async function start() {
     if (error.code !== "ENOENT") throw error;
     await fs.writeFile(DATA_FILE, "[]\n", "utf8");
   }
-  try {
-    const contents = await fs.readFile(READINGS_FILE, "utf8");
-    readingsBySensor = JSON.parse(contents);
-    if (!readingsBySensor || Array.isArray(readingsBySensor) || typeof readingsBySensor !== "object") {
-      throw new Error("Reading data must be a JSON object.");
-    }
-  } catch (error) {
-    if (error.code !== "ENOENT") throw error;
-    await fs.writeFile(READINGS_FILE, "{}\n", "utf8");
-  }
-
+  await initializeDatabase();
+  await migrateLegacyReadings(sensors, classifyReading);
+  const processQueuedReading = createReadingProcessor({
+    sensors,
+    saveSensors,
+    persistReading: saveReading,
+  });
   messageQueue = await connectMessageQueue(processQueuedReading);
   const server = http.createServer((request, response) => {
     handleRequest(request, response).catch((error) => {
@@ -376,17 +333,28 @@ async function start() {
       else response.destroy(error);
     });
   });
-  server.listen(PORT, () => {
-    console.log(`IoT sensor dashboard running at http://localhost:${PORT}`);
+  await new Promise((resolve, reject) => {
+    const onError = (error) => {
+      server.removeListener("listening", onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.removeListener("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(PORT);
   });
+  console.log(`IoT sensor dashboard running at http://localhost:${PORT}`);
 
   let shuttingDown = false;
   async function shutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`Received ${signal}; closing HTTP server and RabbitMQ connection.`);
+    console.log(`Received ${signal}; closing HTTP server, RabbitMQ, and PostgreSQL connections.`);
     server.close();
-    await messageQueue.close();
+    await Promise.all([messageQueue.close(), closeDatabase()]);
   }
   process.once("SIGINT", () => {
     shutdown("SIGINT").catch((error) => {
@@ -402,7 +370,15 @@ async function start() {
   });
 }
 
-start().catch((error) => {
-  console.error("Could not start the sensor dashboard. Check that RabbitMQ is running and RABBITMQ_URL is correct:", error);
+start().catch(async (error) => {
+  console.error("Could not start the sensor dashboard. Check RabbitMQ, PostgreSQL, and their connection URLs:", error);
+  if (messageQueue) {
+    await messageQueue.close().catch((closeError) => {
+      console.error("Could not close the RabbitMQ connection:", closeError);
+    });
+  }
+  await closeDatabase().catch((closeError) => {
+    console.error("Could not close the PostgreSQL connection pool:", closeError);
+  });
   process.exitCode = 1;
 });

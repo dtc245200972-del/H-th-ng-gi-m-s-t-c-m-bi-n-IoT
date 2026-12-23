@@ -6,10 +6,11 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check queue.js && node --check public/app.js && node --check tests/queue.test.js",
+    "check": "node --check server.js && node --check queue.js && node --check database.js && node --check worker.js && node --check public/app.js && node --check tests/queue.test.js && node --check tests/worker.test.js",
     "test": "node --test"
   },
   "dependencies": {
-    "amqplib": "^0.10.8"
+    "amqplib": "^0.10.8",
+    "pg": "^8.23.1"
   }
 }

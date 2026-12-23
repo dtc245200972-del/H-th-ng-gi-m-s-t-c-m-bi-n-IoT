@@ -79,7 +79,7 @@ async function handleDelivery(channel, message, processMessage) {
 }
 
 async function connectMessageQueue(processMessage) {
-  const url = process.env.RABBITMQ_URL || "amqp://sensorhub:sensorhub-local@localhost:5672";
+  const url = process.env.RABBITMQ_URL || "amqp://sensorhub:sensorhub-local@localhost:5673";
   const connection = await amqp.connect(url);
   let applicationClosing = false;
   connection.on("error", (error) => {
