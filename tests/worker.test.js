@@ -50,7 +50,15 @@ test("worker persists the threshold result and updates sensor status", async () 
   assert.equal(savedSensorCount, 1);
   assert.deepEqual(realtimeEvents, [{
     type: "sensor.updated",
-    data: { id: sensor.id, status: "online", lastSeenAt: "2026-12-23T00:00:00.000Z" },
+    data: {
+      id: sensor.id,
+      status: "online",
+      lastSeenAt: "2026-12-23T00:00:00.000Z",
+      value: 31,
+      unit: "°C",
+      recordedAt: "2026-12-23T00:00:00.000Z",
+      thresholdStatus: "above_threshold",
+    },
   }]);
 });
 

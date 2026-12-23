@@ -216,6 +216,19 @@ async function getReadings(sensorId, limit) {
   return result.rows.reverse();
 }
 
+async function getLatestReading(sensorId) {
+  const result = await pool.query(
+    `SELECT id, sensor_id AS "sensorId", value, unit,
+            recorded_at AS "recordedAt", threshold_status AS "thresholdStatus"
+     FROM sensor_readings
+     WHERE sensor_id = $1
+     ORDER BY recorded_at DESC, processed_at DESC, id DESC
+     LIMIT 1`,
+    [sensorId],
+  );
+  return result.rows[0] || null;
+}
+
 async function getAlerts(status, limit) {
   let whereClause = "";
   const parameters = [limit];
@@ -348,6 +361,7 @@ module.exports = {
   getAlertById,
   getAlertCounts,
   getAlerts,
+  getLatestReading,
   getReadings,
   initializeDatabase,
   markAlertPublished,

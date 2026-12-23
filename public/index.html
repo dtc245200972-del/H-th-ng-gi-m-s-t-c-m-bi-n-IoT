@@ -114,6 +114,47 @@
             </article>
           </section>
 
+          <section class="sensor-panel latest-panel" aria-labelledby="latest-reading-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="latest-reading-title">Dữ liệu mới nhất</h2>
+                <p>Chọn loại và cảm biến để xem số đo gần nhất đã được xử lý.</p>
+              </div>
+              <div class="latest-controls">
+                <label class="select-wrap">
+                  <span class="sr-only">Lọc theo loại cảm biến</span>
+                  <select id="latest-type-filter">
+                    <option value="all">Tất cả loại</option>
+                  </select>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                </label>
+                <label class="select-wrap">
+                  <span class="sr-only">Chọn cảm biến cần theo dõi</span>
+                  <select id="latest-sensor-select">
+                    <option value="">Chọn cảm biến</option>
+                  </select>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                </label>
+                <button class="icon-button refresh-button" id="latest-refresh-button" type="button" aria-label="Làm mới số đo mới nhất">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-2.2-5A7 7 0 0 1 19 9l1 3M4 12l1 3a7 7 0 0 0 12.2 2"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="latest-reading-area">
+              <div class="latest-empty" id="latest-reading-empty">Chưa có số đo. Hãy chọn cảm biến hoặc gửi dữ liệu mới.</div>
+              <div class="latest-reading-details" id="latest-reading-details" hidden>
+                <div>
+                  <div class="latest-sensor-label" id="latest-sensor-label"></div>
+                  <div class="latest-reading-value"><strong id="latest-reading-value">—</strong><span id="latest-reading-unit"></span></div>
+                </div>
+                <div class="latest-reading-meta">
+                  <span class="reading-status" id="latest-reading-status"></span>
+                  <span>Thời điểm đo <strong id="latest-reading-time"></strong></span>
+                </div>
+              </div>
+            </div>
+          </section>
+
           <section class="sensor-panel" aria-labelledby="sensor-list-title">
             <div class="panel-heading">
               <div>

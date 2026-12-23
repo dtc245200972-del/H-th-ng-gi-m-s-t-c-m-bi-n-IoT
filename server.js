@@ -11,6 +11,7 @@ const {
   getAlertById,
   getAlertCounts,
   getAlerts,
+  getLatestReading,
   getReadings,
   initializeDatabase,
   markAlertPublished,
@@ -206,14 +207,19 @@ async function handleRequest(request, response) {
   }
 
   const parts = pathname.split("/").filter(Boolean);
-  if (parts.length > 3 || parts[0] !== "sensors" || (parts.length >= 2 && !parts[1])) {
+  if (
+    parts.length > 4 ||
+    parts[0] !== "sensors" ||
+    (parts.length >= 2 && !parts[1])
+  ) {
     sendJson(response, 404, { error: "Not found." });
     return;
   }
   const id = parts[1];
 
-  if (parts.length === 3) {
-    if (parts[2] !== "readings") {
+  if (parts.length >= 3) {
+    const isLatestReadingRoute = parts.length === 4 && parts[3] === "latest";
+    if (parts[2] !== "readings" || (parts.length === 4 && !isLatestReadingRoute)) {
       sendJson(response, 404, { error: "Not found." });
       return;
     }
@@ -225,6 +231,10 @@ async function handleRequest(request, response) {
     }
 
     if (request.method === "GET") {
+      if (isLatestReadingRoute) {
+        sendJson(response, 200, await getLatestReading(id));
+        return;
+      }
       const requestedLimit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 100;
       if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) {
         sendJson(response, 400, { error: "limit must be an integer between 1 and 100." });
@@ -235,7 +245,7 @@ async function handleRequest(request, response) {
       return;
     }
 
-    if (request.method === "POST") {
+    if (request.method === "POST" && !isLatestReadingRoute) {
       let input;
       try {
         input = await readJsonBody(request);

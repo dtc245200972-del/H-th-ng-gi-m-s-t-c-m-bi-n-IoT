@@ -14,6 +14,9 @@ const simulationLog = document.querySelector("#simulation-log");
 const searchInput = document.querySelector("#search-input");
 const statusFilter = document.querySelector("#status-filter");
 const refreshButton = document.querySelector("#refresh-button");
+const latestTypeFilter = document.querySelector("#latest-type-filter");
+const latestSensorSelect = document.querySelector("#latest-sensor-select");
+const latestRefreshButton = document.querySelector("#latest-refresh-button");
 const sensorsById = new Map();
 const selectedSimulatorIds = new Set();
 const simulationResults = new Map();
@@ -29,6 +32,7 @@ let simulatorSelectionInitialized = false;
 let realtimeSocket;
 let realtimeReconnectDelay = 1000;
 let realtimeReconnectTimer;
+let latestReadingRequestId = 0;
 const receivedAlertEventIds = new Set();
 
 const icons = {
@@ -189,10 +193,91 @@ async function loadSensors() {
     sensors.forEach((sensor) => sensorsById.set(sensor.id, sensor));
     renderRows();
     renderSimulatorSensors();
+    populateLatestSensorFilters();
   } catch (error) {
     showToast(`Không thể tải danh sách cảm biến: ${error.message}`, true);
   } finally {
     refreshButton.classList.remove("loading");
+  }
+}
+
+function populateLatestSensorFilters() {
+  const previousSensorId = latestSensorSelect.value;
+  const previousType = latestTypeFilter.value || "all";
+  const types = [...new Set(sensors.map((sensor) => sensor.type))].sort((a, b) => a.localeCompare(b, "vi"));
+  latestTypeFilter.innerHTML = [
+    '<option value="all">Tất cả loại</option>',
+    ...types.map((type) => `<option value="${escapeHtml(type)}">${escapeHtml(type)}</option>`),
+  ].join("");
+  latestTypeFilter.value = types.includes(previousType) ? previousType : "all";
+  const availableSensors = sensors.filter(
+    (sensor) => latestTypeFilter.value === "all" || sensor.type === latestTypeFilter.value,
+  );
+  latestSensorSelect.innerHTML = availableSensors.map(
+    (sensor) => `<option value="${escapeHtml(sensor.id)}">${escapeHtml(sensor.name)} · ${escapeHtml(sensor.code)}</option>`,
+  ).join("");
+  const selectedSensor = availableSensors.find((sensor) => sensor.id === previousSensorId) || availableSensors[0];
+  latestSensorSelect.value = selectedSensor ? selectedSensor.id : "";
+  latestSensorSelect.disabled = availableSensors.length === 0;
+  latestTypeFilter.disabled = types.length === 0;
+
+  if (!selectedSensor) {
+    latestReadingRequestId += 1;
+    latestRefreshButton.classList.remove("loading");
+    renderLatestReading(null, null);
+  } else if (selectedSensor.id !== previousSensorId) {
+    loadLatestReading();
+  }
+}
+
+function renderLatestReading(reading, sensor) {
+  const empty = document.querySelector("#latest-reading-empty");
+  const details = document.querySelector("#latest-reading-details");
+  if (!reading || !sensor) {
+    details.hidden = true;
+    empty.hidden = false;
+    empty.textContent = reading === null && sensor === null
+      ? "Chưa có cảm biến phù hợp với bộ lọc đã chọn."
+      : "Cảm biến này chưa có số đo được xử lý.";
+    return;
+  }
+
+  empty.hidden = true;
+  details.hidden = false;
+  document.querySelector("#latest-sensor-label").textContent = `${sensor.name} · ${sensor.code} · ${sensor.type}`;
+  document.querySelector("#latest-reading-value").textContent = reading.value;
+  document.querySelector("#latest-reading-unit").textContent = reading.unit;
+  document.querySelector("#latest-reading-time").textContent = formatAlertDate(reading.recordedAt);
+  const status = document.querySelector("#latest-reading-status");
+  status.className = `reading-status ${reading.thresholdStatus === "normal" ? "reading-status-normal" : "reading-status-warning"}`;
+  status.textContent = reading.thresholdStatus === "normal"
+    ? "Bình thường"
+    : reading.thresholdStatus === "below_threshold" ? "Cảnh báo · Dưới ngưỡng" : "Cảnh báo · Vượt ngưỡng";
+}
+
+async function loadLatestReading() {
+  const sensorId = latestSensorSelect.value;
+  const sensor = sensorsById.get(sensorId);
+  const requestId = ++latestReadingRequestId;
+  if (!sensorId || !sensor) {
+    latestRefreshButton.classList.remove("loading");
+    renderLatestReading(null, null);
+    return;
+  }
+
+  latestRefreshButton.classList.add("loading");
+  try {
+    const reading = await request(`/sensors/${encodeURIComponent(sensorId)}/readings/latest`);
+    if (requestId === latestReadingRequestId) renderLatestReading(reading, sensor);
+  } catch (error) {
+    if (requestId === latestReadingRequestId) {
+      const empty = document.querySelector("#latest-reading-empty");
+      document.querySelector("#latest-reading-details").hidden = true;
+      empty.hidden = false;
+      empty.textContent = `Không thể tải số đo mới nhất: ${error.message}`;
+    }
+  } finally {
+    if (requestId === latestReadingRequestId) latestRefreshButton.classList.remove("loading");
   }
 }
 
@@ -267,6 +352,21 @@ function handleRealtimeMessage(message) {
     sensor.lastSeenAt = message.data.lastSeenAt;
     renderRows();
     renderSimulatorSensors();
+    if (
+      latestSensorSelect.value === sensor.id &&
+      typeof message.data.value === "number" &&
+      typeof message.data.unit === "string" &&
+      typeof message.data.recordedAt === "string"
+    ) {
+      latestReadingRequestId += 1;
+      latestRefreshButton.classList.remove("loading");
+      renderLatestReading({
+        value: message.data.value,
+        unit: message.data.unit,
+        recordedAt: message.data.recordedAt,
+        thresholdStatus: message.data.thresholdStatus,
+      }, sensor);
+    }
     return;
   }
   if (message.type === "alert.created") {
@@ -495,6 +595,9 @@ document.querySelector("#empty-add-button").addEventListener("click", () => open
 document.querySelector("#close-dialog-button").addEventListener("click", closeDialog);
 document.querySelector("#cancel-button").addEventListener("click", closeDialog);
 document.querySelector("#refresh-button").addEventListener("click", loadSensors);
+latestTypeFilter.addEventListener("change", populateLatestSensorFilters);
+latestSensorSelect.addEventListener("change", loadLatestReading);
+latestRefreshButton.addEventListener("click", loadLatestReading);
 alertRefreshButton.addEventListener("click", () => loadAlerts());
 alertStatusFilter.addEventListener("change", () => loadAlerts());
 document.querySelector("#simulator-button").addEventListener("click", openSimulator);

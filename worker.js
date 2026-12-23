@@ -41,21 +41,30 @@ function createReadingProcessor({
     }
 
     const thresholdStatus = classifyReading(sensor, payload.value);
-    const pendingAlerts = await persistReading({
+    const reading = {
       id: payload.messageId,
       sensorId: sensor.id,
       value: payload.value,
       unit: sensor.unit,
       recordedAt: payload.recordedAt,
       thresholdStatus,
-    }, sensor);
+    };
+    const pendingAlerts = await persistReading(reading, sensor);
 
     sensor.status = "online";
     sensor.lastSeenAt = payload.recordedAt;
     await saveSensors();
     broadcastRealtime({
       type: "sensor.updated",
-      data: { id: sensor.id, status: sensor.status, lastSeenAt: sensor.lastSeenAt },
+      data: {
+        id: sensor.id,
+        status: sensor.status,
+        lastSeenAt: sensor.lastSeenAt,
+        value: reading.value,
+        unit: reading.unit,
+        recordedAt: reading.recordedAt,
+        thresholdStatus,
+      },
     });
     console.log(`Processed sensor reading ${payload.messageId} for ${sensor.code}: ${thresholdStatus}.`);
 
