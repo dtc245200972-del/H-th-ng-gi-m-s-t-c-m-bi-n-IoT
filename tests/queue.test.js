@@ -39,6 +39,21 @@ test("valid readings are acknowledged after processing", async () => {
   assert.equal(channel.rejections.length, 0);
 });
 
+test("consumer provides the alert publisher to the reading processor", async () => {
+  const { channel, message } = createChannel();
+  const event = { eventId: "event-1" };
+  let publishedEvent;
+
+  await handleDelivery(channel, message, async (_payload, context) => {
+    await context.publishAlert(event);
+  }, async (alert) => {
+    publishedEvent = alert;
+  });
+
+  assert.equal(publishedEvent, event);
+  assert.equal(channel.acknowledgements, 1);
+});
+
 test("invalid messages go straight to the dead-letter queue", async (t) => {
   t.mock.method(console, "warn", () => {});
   const { channel, message } = createChannel();

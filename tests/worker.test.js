@@ -25,7 +25,10 @@ test("worker persists the threshold result and updates sensor status", async () 
   let savedSensorCount = 0;
   const processReading = createReadingProcessor({
     sensors: [sensor],
-    persistReading: async (reading) => persisted.push(reading),
+    persistReading: async (reading, readingSensor) => {
+      persisted.push({ reading, sensor: readingSensor });
+      return [];
+    },
     saveSensors: async () => { savedSensorCount += 1; },
   });
 
@@ -37,11 +40,44 @@ test("worker persists the threshold result and updates sensor status", async () 
     recordedAt: "2026-12-23T00:00:00.000Z",
   });
 
-  assert.equal(persisted[0].thresholdStatus, "above_threshold");
-  assert.equal(persisted[0].sensorId, "sensor-1");
+  assert.equal(persisted[0].reading.thresholdStatus, "above_threshold");
+  assert.equal(persisted[0].reading.sensorId, "sensor-1");
+  assert.equal(persisted[0].sensor, sensor);
   assert.equal(sensor.status, "online");
   assert.equal(sensor.lastSeenAt, "2026-12-23T00:00:00.000Z");
   assert.equal(savedSensorCount, 1);
+});
+
+test("worker publishes and marks pending threshold alerts after persistence", async () => {
+  const sensor = {
+    id: "sensor-1",
+    code: "TEMP-1",
+    name: "Temperature",
+    unit: "°C",
+    minThreshold: 20,
+    maxThreshold: 30,
+    status: "offline",
+  };
+  const event = { eventId: "event-1", sensorId: "sensor-1", severity: "warning" };
+  const actions = [];
+  const processReading = createReadingProcessor({
+    sensors: [sensor],
+    persistReading: async () => [{ eventId: event.eventId, payload: event }],
+    saveSensors: async () => {},
+    markAlertPublished: async (eventId) => actions.push(`marked:${eventId}`),
+  });
+
+  await processReading({
+    messageId: "message-1",
+    sensorId: sensor.id,
+    value: 31,
+    unit: sensor.unit,
+    recordedAt: "2026-12-23T00:00:00.000Z",
+  }, {
+    publishAlert: async (publishedEvent) => actions.push(`published:${publishedEvent.eventId}`),
+  });
+
+  assert.deepEqual(actions, ["published:event-1", "marked:event-1"]);
 });
 
 test("worker rejects a reading whose unit does not match the sensor", async () => {

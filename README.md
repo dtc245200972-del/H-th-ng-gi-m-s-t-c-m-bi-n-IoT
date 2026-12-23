@@ -47,6 +47,8 @@ Nhấn **Ctrl + C** để dừng ứng dụng. Dừng broker bằng `docker comp
 - Producer gửi JSON bền vững vào `sensor.readings`; API trả `202 Accepted` khi RabbitMQ xác nhận đã nhận thông điệp.
 - Consumer (Monitor Worker) chạy cùng tiến trình ứng dụng, xử lý tuần tự và idempotent theo `messageId`, kiểm tra cảm biến/đơn vị/giá trị, so sánh ngưỡng và ghi số đo cùng trạng thái vào bảng PostgreSQL `sensor_readings`.
 - Giá trị bằng ngưỡng được xem là `normal`; thấp hơn `minThreshold` là `below_threshold`; cao hơn `maxThreshold` là `above_threshold`. Mỗi cảm biến giữ tối đa 500 số đo gần nhất.
+- Mỗi lần cảm biến vượt ngưỡng sẽ tạo một cảnh báo mức `warning` và đưa sự kiện bền vững vào hàng đợi `sensor.alerts`. Các lần vượt cùng chiều được gộp thành một cảnh báo đang hoạt động; số lần xuất hiện và giá trị gần nhất được cập nhật. Khi cảm biến gửi số đo bình thường, cảnh báo được đánh dấu đã xử lý; xác nhận cảnh báo không tự đóng cảnh báo.
+- Sự kiện cảnh báo được ghi vào PostgreSQL cùng outbox trước khi gửi RabbitMQ, giúp thử gửi lại khi broker tạm thời gặp lỗi. Giao diện hiển thị cảnh báo đang hoạt động, trạng thái xác nhận/xử lý và hỗ trợ xác nhận cảnh báo chưa xử lý.
 - Khi khởi động lần đầu sau nâng cấp, dữ liệu cũ trong `data/readings.json` được nhập vào PostgreSQL một lần. Thông tin cảm biến vẫn được lưu trong `data/sensors.json`.
 - Lỗi xử lý tạm thời được chuyển qua hàng đợi retry với độ trễ 5 giây, tối đa 3 lần retry; sau đó thông điệp được đưa vào `sensor.readings.dead`.
 - Thông điệp sai định dạng hoặc không hợp lệ được chuyển thẳng vào dead-letter queue. Có thể kiểm tra queue và thông điệp tại RabbitMQ Management.
@@ -63,6 +65,8 @@ Nhấn **Ctrl + C** để dừng ứng dụng. Dừng broker bằng `docker comp
 | `DELETE` | `/sensors/{id}` | Xóa cảm biến |
 | `POST` | `/sensors/{id}/readings` | Đưa một số đo vào RabbitMQ |
 | `GET` | `/sensors/{id}/readings?limit=20` | Lấy số đo và trạng thái ngưỡng đã xử lý từ PostgreSQL |
+| `GET` | `/alerts?status=active&limit=100` | Lấy cảnh báo (`active`, `open`, `acknowledged`, `resolved`, `all`; tối đa 200) và bộ đếm trạng thái |
+| `POST` | `/alerts/{id}/acknowledge` | Xác nhận cảnh báo đang mở |
 
 Tạo/cập nhật cảm biến cần `code`, `name`, `type`, `unit`, `location`. Ngưỡng nhận số hoặc `null`; ngưỡng dưới phải nhỏ hơn ngưỡng trên. Mã cảm biến không phân biệt chữ hoa/chữ thường và phải duy nhất.
 
@@ -79,6 +83,8 @@ Gửi số đo bằng JSON `{"value": 25.4}`. Ví dụ phản hồi `202`:
 ```
 
 Thông điệp chỉ xuất hiện trong `GET /sensors/{id}/readings` sau khi consumer xử lý thành công; mỗi dòng có `thresholdStatus`. Giao diện **Mô phỏng dữ liệu** hỗ trợ nhiều cảm biến và chu kỳ gửi 1, 5, 10, 30 hoặc 60 giây.
+
+`active` bao gồm cả cảnh báo đang mở và đã xác nhận. Chỉ cảnh báo `open` mới có thể xác nhận; cảnh báo đã xác nhận vẫn hoạt động cho đến khi một số đo bình thường giải quyết nó.
 
 ## Kiểm tra
 

@@ -1,6 +1,7 @@
 const amqp = require("amqplib");
 
 const READING_QUEUE = "sensor.readings";
+const ALERT_QUEUE = "sensor.alerts";
 const RETRY_EXCHANGE = "sensor.readings.retry.exchange";
 const RETRY_QUEUE = "sensor.readings.retry";
 const DEAD_LETTER_QUEUE = "sensor.readings.dead";
@@ -48,7 +49,7 @@ async function sendToDeadLetterQueue(channel, message, reason) {
   channel.ack(message);
 }
 
-async function handleDelivery(channel, message, processMessage) {
+async function handleDelivery(channel, message, processMessage, publishAlert) {
   try {
     let payload;
     try {
@@ -57,7 +58,7 @@ async function handleDelivery(channel, message, processMessage) {
       throw new InvalidMessageError("Message body is not valid JSON.");
     }
 
-    await processMessage(payload);
+    await processMessage(payload, { publishAlert });
     channel.ack(message);
   } catch (error) {
     if (error instanceof InvalidMessageError) {
@@ -96,6 +97,7 @@ async function connectMessageQueue(processMessage) {
 
   await publisher.assertExchange(RETRY_EXCHANGE, "direct", { durable: true });
   await publisher.assertQueue(DEAD_LETTER_QUEUE, { durable: true });
+  await publisher.assertQueue(ALERT_QUEUE, { durable: true });
   await publisher.assertQueue(RETRY_QUEUE, {
     durable: true,
     arguments: {
@@ -114,9 +116,20 @@ async function connectMessageQueue(processMessage) {
   });
 
   await consumer.prefetch(1);
+  const publishAlert = (event) => publishConfirmed(
+    publisher,
+    ALERT_QUEUE,
+    Buffer.from(JSON.stringify(event)),
+    {
+      contentType: "application/json",
+      messageId: event.eventId,
+      timestamp: Date.now(),
+      persistent: true,
+    },
+  );
   await consumer.consume(READING_QUEUE, (message) => {
     if (!message) return;
-    handleDelivery(consumer, message, processMessage).catch((error) => {
+    handleDelivery(consumer, message, processMessage, publishAlert).catch((error) => {
       console.error("Could not complete RabbitMQ delivery; it remains unacknowledged:", error);
     });
   });
@@ -131,6 +144,7 @@ async function connectMessageQueue(processMessage) {
         persistent: true,
       });
     },
+    publishAlert,
     async close() {
       applicationClosing = true;
       await Promise.all([

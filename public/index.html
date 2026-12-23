@@ -35,9 +35,10 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
             Mô phỏng dữ liệu
           </button>
-          <a class="nav-link" href="#thresholds">
+          <a class="nav-link" href="#alerts">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16M8 15l4-5 3 2 5-7"/></svg>
             Cảnh báo
+            <span class="nav-count" id="alert-count">0</span>
           </a>
         </nav>
 
@@ -167,6 +168,48 @@
               </div>
             </div>
             <div class="table-footer"><span id="results-label">Đang hiển thị 0 cảm biến</span><span class="data-live"><span class="live-dot"></span> Dữ liệu trực tiếp</span></div>
+          </section>
+          <section class="sensor-panel alert-panel" id="alerts" aria-labelledby="alert-list-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="alert-list-title">Sự kiện cảnh báo <span class="panel-count" id="alert-panel-count">0</span></h2>
+                <p>Các ngưỡng bị vượt; cảnh báo lặp được gộp cho đến khi dữ liệu trở lại bình thường.</p>
+              </div>
+              <div class="toolbar-filters">
+                <label class="select-wrap">
+                  <span class="sr-only">Lọc sự kiện cảnh báo</span>
+                  <select id="alert-status-filter">
+                    <option value="active">Đang hoạt động</option>
+                    <option value="open">Chưa xác nhận</option>
+                    <option value="acknowledged">Đã xác nhận</option>
+                    <option value="resolved">Đã xử lý</option>
+                    <option value="all">Tất cả</option>
+                  </select>
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+                </label>
+                <button class="icon-button refresh-button" id="refresh-alerts-button" type="button" aria-label="Làm mới cảnh báo">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5m-2.2-5A7 7 0 0 1 19 9l1 3M4 12l1 3a7 7 0 0 0 12.2 2"/></svg>
+                </button>
+              </div>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr>
+                  <th><span class="th-label">CẢM BIẾN</span></th>
+                  <th><span class="th-label">LOẠI CẢNH BÁO</span></th>
+                  <th><span class="th-label">GIÁ TRỊ / NGƯỠNG</span></th>
+                  <th><span class="th-label">TRẠNG THÁI</span></th>
+                  <th><span class="th-label">LẦN XUẤT HIỆN GẦN NHẤT</span></th>
+                  <th><span class="sr-only">Thao tác</span></th>
+                </tr></thead>
+                <tbody id="alert-table-body"></tbody>
+              </table>
+              <div class="empty-state" id="alert-empty-state" hidden>
+                <h3>Không có sự kiện cảnh báo</h3>
+                <p>Cảnh báo sẽ xuất hiện khi số đo vượt ngưỡng đã cấu hình.</p>
+              </div>
+            </div>
+            <div class="table-footer"><span id="alert-results-label">Đang hiển thị 0 sự kiện</span><span class="data-live"><span class="live-dot"></span> Cập nhật trực tiếp</span></div>
           </section>
           <footer class="page-footer"><span>© 2025 SensorHub</span><span>IoT Sensor Management <span class="footer-divider">·</span> v1.0.0</span></footer>
         </div>

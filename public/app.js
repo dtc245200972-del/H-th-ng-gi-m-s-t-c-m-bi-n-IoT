@@ -1,4 +1,7 @@
 const tableBody = document.querySelector("#sensor-table-body");
+const alertTableBody = document.querySelector("#alert-table-body");
+const alertStatusFilter = document.querySelector("#alert-status-filter");
+const alertRefreshButton = document.querySelector("#refresh-alerts-button");
 const emptyState = document.querySelector("#empty-state");
 const emptyTitle = document.querySelector("#empty-title");
 const emptyCopy = document.querySelector("#empty-copy");
@@ -189,6 +192,53 @@ async function loadSensors() {
   }
 }
 
+function formatAlertDate(value) {
+  return new Intl.DateTimeFormat("vi-VN", {
+    day: "2-digit", month: "2-digit", year: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).format(new Date(value));
+}
+
+async function loadAlerts(silent = false) {
+  alertRefreshButton.classList.add("loading");
+  try {
+    const status = encodeURIComponent(alertStatusFilter.value);
+    const result = await request(`/alerts?status=${status}&limit=200`);
+    const activeCount = result.counts.active;
+    document.querySelector("#alert-count").textContent = activeCount;
+    document.querySelector("#alert-panel-count").textContent = activeCount;
+    alertTableBody.innerHTML = result.alerts.map((alert) => {
+      const direction = alert.alertType === "below_threshold" ? "Dưới ngưỡng" : "Vượt ngưỡng";
+      const statusLabel = {
+        open: "Chưa xác nhận",
+        acknowledged: "Đã xác nhận",
+        resolved: "Đã xử lý",
+      }[alert.status];
+      const severityLabel = {
+        warning: "Cảnh báo",
+        critical: "Nghiêm trọng",
+      }[alert.severity] || alert.severity;
+      const acknowledgeButton = alert.status === "open"
+        ? `<button class="button button-secondary button-small acknowledge-alert" data-alert-id="${escapeHtml(alert.id)}" type="button">Xác nhận</button>`
+        : "";
+      return `<tr>
+        <td><span class="sensor-name">${escapeHtml(alert.sensorName)}</span><span class="sensor-code">${escapeHtml(alert.sensorCode)}</span></td>
+        <td><span class="alert-type">${direction}</span><span class="unit-label">${escapeHtml(severityLabel)}</span></td>
+        <td><strong>${escapeHtml(alert.lastValue)} ${escapeHtml(alert.unit)}</strong><span class="sensor-code">Ngưỡng: ${escapeHtml(alert.thresholdValue)} ${escapeHtml(alert.unit)} · ${alert.occurrences} lần</span></td>
+        <td><span class="alert-status alert-status-${escapeHtml(alert.status)}">${statusLabel}</span></td>
+        <td>${escapeHtml(formatAlertDate(alert.lastSeenAt))}</td>
+        <td>${acknowledgeButton}</td>
+      </tr>`;
+    }).join("");
+    document.querySelector("#alert-empty-state").hidden = result.alerts.length > 0;
+    document.querySelector("#alert-results-label").textContent = `Đang hiển thị ${result.alerts.length} sự kiện`;
+  } catch (error) {
+    if (!silent) showToast(`Không thể tải cảnh báo: ${error.message}`, true);
+  } finally {
+    alertRefreshButton.classList.remove("loading");
+  }
+}
+
 function openDialog(sensor = null) {
   editingId = sensor ? sensor.id : null;
   form.reset();
@@ -373,6 +423,8 @@ document.querySelector("#empty-add-button").addEventListener("click", () => open
 document.querySelector("#close-dialog-button").addEventListener("click", closeDialog);
 document.querySelector("#cancel-button").addEventListener("click", closeDialog);
 document.querySelector("#refresh-button").addEventListener("click", loadSensors);
+alertRefreshButton.addEventListener("click", () => loadAlerts());
+alertStatusFilter.addEventListener("change", () => loadAlerts());
 document.querySelector("#simulator-button").addEventListener("click", openSimulator);
 document.querySelector("#simulator-nav-button").addEventListener("click", openSimulator);
 document.querySelector("#close-simulator-button").addEventListener("click", () => simulatorDialog.close());
@@ -437,6 +489,20 @@ tableBody.addEventListener("click", async (event) => {
   }
 });
 
+alertTableBody.addEventListener("click", async (event) => {
+  const button = event.target.closest("button[data-alert-id]");
+  if (!button) return;
+  button.disabled = true;
+  try {
+    await request(`/alerts/${encodeURIComponent(button.dataset.alertId)}/acknowledge`, { method: "POST" });
+    await loadAlerts(true);
+    showToast("Đã xác nhận cảnh báo.");
+  } catch (error) {
+    showToast(`Không thể xác nhận cảnh báo: ${error.message}`, true);
+    button.disabled = false;
+  }
+});
+
 document.querySelector("#export-button").addEventListener("click", () => {
   const headers = ["Mã cảm biến", "Tên", "Loại", "Đơn vị", "Vị trí", "Ngưỡng dưới", "Ngưỡng trên", "Trạng thái"];
   const rows = sensors.map((sensor) => [
@@ -456,3 +522,5 @@ document.querySelector("#export-button").addEventListener("click", () => {
 });
 
 loadSensors();
+loadAlerts();
+setInterval(() => loadAlerts(true), 15000);

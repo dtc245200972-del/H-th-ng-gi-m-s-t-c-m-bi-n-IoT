@@ -1,5 +1,6 @@
 const fs = require("node:fs/promises");
 const path = require("node:path");
+const { randomUUID } = require("node:crypto");
 const { Pool } = require("pg");
 
 const DATA_DIR = path.join(__dirname, "data");
@@ -38,37 +39,168 @@ async function initializeDatabase() {
       applied_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     )
   `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS alert_events (
+      id TEXT PRIMARY KEY,
+      sensor_id TEXT NOT NULL,
+      sensor_code TEXT NOT NULL,
+      sensor_name TEXT NOT NULL,
+      alert_type TEXT NOT NULL CHECK (alert_type IN ('below_threshold', 'above_threshold')),
+      severity TEXT NOT NULL CHECK (severity IN ('warning', 'critical')),
+      value DOUBLE PRECISION NOT NULL,
+      unit TEXT NOT NULL,
+      threshold_value DOUBLE PRECISION NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open'
+        CHECK (status IN ('open', 'acknowledged', 'resolved')),
+      created_at TIMESTAMPTZ NOT NULL,
+      acknowledged_at TIMESTAMPTZ,
+      resolved_at TIMESTAMPTZ,
+      last_value DOUBLE PRECISION NOT NULL,
+      last_seen_at TIMESTAMPTZ NOT NULL,
+      occurrences INTEGER NOT NULL DEFAULT 1
+    )
+  `);
+  await pool.query(`
+    CREATE UNIQUE INDEX IF NOT EXISTS alert_events_active_sensor_type_idx
+    ON alert_events (sensor_id, alert_type)
+    WHERE status IN ('open', 'acknowledged')
+  `);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS alert_outbox (
+      event_id TEXT PRIMARY KEY REFERENCES alert_events(id) ON DELETE CASCADE,
+      payload JSONB NOT NULL,
+      created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+      published_at TIMESTAMPTZ
+    )
+  `);
 }
 
-async function saveReading(reading) {
+async function saveReading(reading, sensor) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    await client.query(
+    const inserted = await client.query(
       `INSERT INTO sensor_readings
         (id, sensor_id, value, unit, recorded_at, threshold_status)
        VALUES ($1, $2, $3, $4, $5, $6)
-       ON CONFLICT (id) DO NOTHING`,
+       ON CONFLICT (id) DO NOTHING
+       RETURNING id`,
       [reading.id, reading.sensorId, reading.value, reading.unit, reading.recordedAt, reading.thresholdStatus],
     );
-    await client.query(
-      `DELETE FROM sensor_readings
-       WHERE sensor_id = $1
-         AND id NOT IN (
-           SELECT id FROM sensor_readings
-           WHERE sensor_id = $1
-           ORDER BY recorded_at DESC, processed_at DESC, id DESC
-           LIMIT $2
-         )`,
-      [reading.sensorId, MAX_READINGS_PER_SENSOR],
+    if (inserted.rowCount) {
+      if (reading.thresholdStatus === "normal") {
+        await client.query(
+          `UPDATE alert_events
+           SET status = 'resolved', resolved_at = $2, last_value = $3, last_seen_at = $2
+           WHERE sensor_id = $1 AND status IN ('open', 'acknowledged')`,
+          [reading.sensorId, reading.recordedAt, reading.value],
+        );
+      } else {
+        const alertType = reading.thresholdStatus;
+        const thresholdValue = alertType === "below_threshold" ? sensor.minThreshold : sensor.maxThreshold;
+        const active = await client.query(
+          `SELECT id FROM alert_events
+           WHERE sensor_id = $1 AND alert_type = $2 AND status IN ('open', 'acknowledged')
+           FOR UPDATE`,
+          [reading.sensorId, alertType],
+        );
+
+        if (active.rowCount) {
+          await client.query(
+            `UPDATE alert_events
+             SET last_value = $2, last_seen_at = $3, occurrences = occurrences + 1
+             WHERE id = $1`,
+            [active.rows[0].id, reading.value, reading.recordedAt],
+          );
+        } else {
+          const eventId = randomUUID();
+          const event = {
+            eventId,
+            eventType: "sensor.threshold_exceeded",
+            sensorId: sensor.id,
+            sensorCode: sensor.code,
+            sensorName: sensor.name,
+            alertType,
+            severity: "warning",
+            value: reading.value,
+            unit: sensor.unit,
+            thresholdValue,
+            createdAt: reading.recordedAt,
+          };
+          const created = await client.query(
+            `INSERT INTO alert_events
+              (id, sensor_id, sensor_code, sensor_name, alert_type, severity, value,
+               unit, threshold_value, created_at, last_value, last_seen_at)
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $7, $10)
+             ON CONFLICT (sensor_id, alert_type)
+               WHERE status IN ('open', 'acknowledged')
+             DO NOTHING
+             RETURNING id`,
+            [
+              eventId,
+              sensor.id,
+              sensor.code,
+              sensor.name,
+              alertType,
+              event.severity,
+              reading.value,
+              sensor.unit,
+              thresholdValue,
+              reading.recordedAt,
+            ],
+          );
+
+          if (created.rowCount) {
+            await client.query(
+              "INSERT INTO alert_outbox (event_id, payload) VALUES ($1, $2)",
+              [eventId, event],
+            );
+          } else {
+            await client.query(
+              `UPDATE alert_events
+               SET last_value = $3, last_seen_at = $4, occurrences = occurrences + 1
+               WHERE sensor_id = $1 AND alert_type = $2 AND status IN ('open', 'acknowledged')`,
+              [sensor.id, alertType, reading.value, reading.recordedAt],
+            );
+          }
+        }
+      }
+
+      await client.query(
+        `DELETE FROM sensor_readings
+         WHERE sensor_id = $1
+           AND id NOT IN (
+             SELECT id FROM sensor_readings
+             WHERE sensor_id = $1
+             ORDER BY recorded_at DESC, processed_at DESC, id DESC
+             LIMIT $2
+           )`,
+        [reading.sensorId, MAX_READINGS_PER_SENSOR],
+      );
+    }
+
+    const pendingAlerts = await client.query(
+      `SELECT event_id AS "eventId", payload
+       FROM alert_outbox
+       WHERE published_at IS NULL
+       ORDER BY created_at
+       LIMIT 100`,
     );
     await client.query("COMMIT");
+    return pendingAlerts.rows;
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
   } finally {
     client.release();
   }
+}
+
+async function markAlertPublished(eventId) {
+  await pool.query(
+    "UPDATE alert_outbox SET published_at = NOW() WHERE event_id = $1 AND published_at IS NULL",
+    [eventId],
+  );
 }
 
 async function getReadings(sensorId, limit) {
@@ -82,6 +214,64 @@ async function getReadings(sensorId, limit) {
     [sensorId, limit],
   );
   return result.rows.reverse();
+}
+
+async function getAlerts(status, limit) {
+  let whereClause = "";
+  const parameters = [limit];
+  if (status === "active") {
+    whereClause = "WHERE status IN ('open', 'acknowledged')";
+  } else if (status !== "all") {
+    whereClause = "WHERE status = $2";
+    parameters.push(status);
+  }
+  const result = await pool.query(
+    `SELECT id, sensor_id AS "sensorId", sensor_code AS "sensorCode",
+            sensor_name AS "sensorName", alert_type AS "alertType", severity,
+            value, unit, threshold_value AS "thresholdValue", status,
+            created_at AS "createdAt", acknowledged_at AS "acknowledgedAt",
+            resolved_at AS "resolvedAt", last_value AS "lastValue",
+            last_seen_at AS "lastSeenAt", occurrences
+     FROM alert_events
+     ${whereClause}
+     ORDER BY CASE status WHEN 'open' THEN 0 WHEN 'acknowledged' THEN 1 ELSE 2 END,
+              created_at DESC
+     LIMIT $1`,
+    parameters,
+  );
+  return result.rows;
+}
+
+async function getAlertCounts() {
+  const result = await pool.query(`
+    SELECT COUNT(*) FILTER (WHERE status IN ('open', 'acknowledged')) AS active,
+           COUNT(*) FILTER (WHERE status = 'open') AS open,
+           COUNT(*) FILTER (WHERE status = 'acknowledged') AS acknowledged,
+           COUNT(*) FILTER (WHERE status = 'resolved') AS resolved
+    FROM alert_events
+  `);
+  return Object.fromEntries(
+    Object.entries(result.rows[0]).map(([status, count]) => [status, Number(count)]),
+  );
+}
+
+async function getAlertById(eventId) {
+  const result = await pool.query(
+    `SELECT id, status FROM alert_events WHERE id = $1`,
+    [eventId],
+  );
+  return result.rows[0] || null;
+}
+
+async function acknowledgeAlert(eventId) {
+  const result = await pool.query(
+    `UPDATE alert_events
+     SET status = 'acknowledged', acknowledged_at = NOW()
+     WHERE id = $1 AND status = 'open'
+     RETURNING id, status, acknowledged_at AS "acknowledgedAt"`,
+    [eventId],
+  );
+  return result.rows[0] || null;
 }
 
 async function deleteReadings(sensorId) {
@@ -153,9 +343,14 @@ async function closeDatabase() {
 
 module.exports = {
   closeDatabase,
+  acknowledgeAlert,
   deleteReadings,
+  getAlertById,
+  getAlertCounts,
+  getAlerts,
   getReadings,
   initializeDatabase,
+  markAlertPublished,
   migrateLegacyReadings,
   saveReading,
 };

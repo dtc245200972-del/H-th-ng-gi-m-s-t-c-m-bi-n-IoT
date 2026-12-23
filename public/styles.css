@@ -97,6 +97,7 @@ h1 { margin-bottom: 7px; color: #172033; font: 800 27px/1.28 "Manrope", sans-ser
 .dot-blue { background: #6b91f5; }.dot-green { background: #39c999; }.dot-orange { background: #efb85b; }.dot-purple { background: #9d80eb; }
 
 .sensor-panel { overflow: hidden; border: 1px solid #edf0f5; border-radius: 10px; background: #fff; box-shadow: 0 2px 6px #1c2a460b; }
+.sensor-panel + .sensor-panel { margin-top: 20px; }
 .panel-heading { display: flex; min-height: 78px; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 21px; }
 .panel-heading h2 { display: flex; align-items: center; gap: 9px; margin-bottom: 5px; color: #263148; font: 700 14px "Manrope", sans-serif; letter-spacing: -.2px; }
 .panel-heading p { margin-bottom: 0; color: #9aa3b2; font-size: 10px; }
@@ -144,6 +145,13 @@ tbody tr:hover { background: #fcfdff; }
 .status-pill::before { width: 5px; height: 5px; border-radius: 50%; background: currentColor; content: ""; }
 .status-online { color: #189b6c; background: #eaf8f1; }
 .status-offline { color: #8992a1; background: #f1f3f6; }
+.alert-type { color: #c46b25; font-weight: 600; }
+.alert-status { display: inline-flex; padding: 5px 8px; border-radius: 5px; font-size: 9px; font-weight: 600; }
+.alert-status-open { color: #bd5f35; background: #fff1e8; }
+.alert-status-acknowledged { color: #5474c4; background: #eef3ff; }
+.alert-status-resolved { color: #189b6c; background: #eaf8f1; }
+.acknowledge-alert { min-height: 30px; white-space: nowrap; }
+.alert-panel .empty-state { padding: 25px 15px; }
 .row-actions { display: flex; justify-content: flex-end; gap: 3px; }
 .row-actions .icon-button { width: 29px; height: 29px; flex-basis: 29px; color: #9aa4b4; }
 .row-actions .icon-button svg { width: 14px; height: 14px; }

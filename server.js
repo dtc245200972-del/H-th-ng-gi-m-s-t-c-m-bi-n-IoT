@@ -4,10 +4,15 @@ const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { connectMessageQueue } = require("./queue");
 const {
+  acknowledgeAlert,
   closeDatabase,
   deleteReadings,
+  getAlertById,
+  getAlertCounts,
+  getAlerts,
   getReadings,
   initializeDatabase,
+  markAlertPublished,
   migrateLegacyReadings,
   saveReading,
 } = require("./database");
@@ -148,9 +153,51 @@ async function serveStatic(request, response, pathname) {
   response.end(request.method === "HEAD" ? undefined : contents);
 }
 
+async function handleAlertsRequest(request, response, url) {
+  const parts = url.pathname.split("/").filter(Boolean);
+  if (parts.length === 1 && request.method === "GET") {
+    const status = url.searchParams.get("status") || "active";
+    if (!["active", "open", "acknowledged", "resolved", "all"].includes(status)) {
+      sendJson(response, 400, { error: "status must be active, open, acknowledged, resolved, or all." });
+      return;
+    }
+    const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 100;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 200) {
+      sendJson(response, 400, { error: "limit must be an integer between 1 and 200." });
+      return;
+    }
+    const [alerts, counts] = await Promise.all([getAlerts(status, limit), getAlertCounts()]);
+    sendJson(response, 200, { alerts, counts });
+    return;
+  }
+
+  if (parts.length === 3 && parts[2] === "acknowledge" && request.method === "POST") {
+    const acknowledged = await acknowledgeAlert(parts[1]);
+    if (acknowledged) {
+      sendJson(response, 200, acknowledged);
+      return;
+    }
+    const existing = await getAlertById(parts[1]);
+    sendJson(response, existing ? 409 : 404, {
+      error: existing ? "Only open alerts can be acknowledged." : "Alert not found.",
+    });
+    return;
+  }
+
+  if (parts.length === 1 || (parts.length === 3 && parts[2] === "acknowledge")) {
+    sendJson(response, 405, { error: "Method not allowed." });
+    return;
+  }
+  sendJson(response, 404, { error: "Not found." });
+}
+
 async function handleRequest(request, response) {
   const url = new URL(request.url, `http://${request.headers.host || "localhost"}`);
   const pathname = url.pathname;
+  if (pathname === "/alerts" || pathname.startsWith("/alerts/")) {
+    await handleAlertsRequest(request, response, url);
+    return;
+  }
   if (!pathname.startsWith("/sensors")) {
     await serveStatic(request, response, pathname);
     return;
@@ -324,6 +371,7 @@ async function start() {
     sensors,
     saveSensors,
     persistReading: saveReading,
+    markAlertPublished,
   });
   messageQueue = await connectMessageQueue(processQueuedReading);
   const server = http.createServer((request, response) => {

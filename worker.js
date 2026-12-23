@@ -10,8 +10,8 @@ function classifyReading(sensor, value) {
   return "normal";
 }
 
-function createReadingProcessor({ sensors, saveSensors, persistReading }) {
-  return async function processReading(payload) {
+function createReadingProcessor({ sensors, saveSensors, persistReading, markAlertPublished }) {
+  return async function processReading(payload, { publishAlert } = {}) {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       throw new InvalidMessageError("Reading payload must be a JSON object.");
     }
@@ -35,19 +35,31 @@ function createReadingProcessor({ sensors, saveSensors, persistReading }) {
     }
 
     const thresholdStatus = classifyReading(sensor, payload.value);
-    await persistReading({
+    const pendingAlerts = await persistReading({
       id: payload.messageId,
       sensorId: sensor.id,
       value: payload.value,
       unit: sensor.unit,
       recordedAt: payload.recordedAt,
       thresholdStatus,
-    });
+    }, sensor);
 
     sensor.status = "online";
     sensor.lastSeenAt = payload.recordedAt;
     await saveSensors();
     console.log(`Processed sensor reading ${payload.messageId} for ${sensor.code}: ${thresholdStatus}.`);
+
+    for (const alert of pendingAlerts) {
+      if (typeof publishAlert !== "function") {
+        throw new Error("RabbitMQ alert publisher is not available.");
+      }
+      await publishAlert(alert.payload);
+      if (typeof markAlertPublished !== "function") {
+        throw new Error("Alert outbox persistence is not configured.");
+      }
+      await markAlertPublished(alert.eventId);
+      console.log(`Published alert event ${alert.eventId} for ${sensor.code}.`);
+    }
   };
 }
 
