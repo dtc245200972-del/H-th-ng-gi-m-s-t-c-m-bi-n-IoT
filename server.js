@@ -3,6 +3,7 @@ const fs = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
 const { connectMessageQueue } = require("./queue");
+const { createRealtimeHub } = require("./realtime");
 const {
   acknowledgeAlert,
   closeDatabase,
@@ -34,6 +35,7 @@ const STATUSES = ["online", "offline"];
 let sensors = [];
 let pendingWrite = Promise.resolve();
 let messageQueue;
+let realtimeHub;
 
 function sendJson(response, statusCode, data) {
   response.writeHead(statusCode, {
@@ -367,13 +369,6 @@ async function start() {
   }
   await initializeDatabase();
   await migrateLegacyReadings(sensors, classifyReading);
-  const processQueuedReading = createReadingProcessor({
-    sensors,
-    saveSensors,
-    persistReading: saveReading,
-    markAlertPublished,
-  });
-  messageQueue = await connectMessageQueue(processQueuedReading);
   const server = http.createServer((request, response) => {
     handleRequest(request, response).catch((error) => {
       console.error("Request failed:", error);
@@ -381,6 +376,15 @@ async function start() {
       else response.destroy(error);
     });
   });
+  realtimeHub = createRealtimeHub(server);
+  const processQueuedReading = createReadingProcessor({
+    sensors,
+    saveSensors,
+    persistReading: saveReading,
+    markAlertPublished,
+    broadcastRealtime: realtimeHub.broadcast,
+  });
+  messageQueue = await connectMessageQueue(processQueuedReading);
   await new Promise((resolve, reject) => {
     const onError = (error) => {
       server.removeListener("listening", onListening);
@@ -400,9 +404,11 @@ async function start() {
   async function shutdown(signal) {
     if (shuttingDown) return;
     shuttingDown = true;
-    console.log(`Received ${signal}; closing HTTP server, RabbitMQ, and PostgreSQL connections.`);
-    server.close();
-    await Promise.all([messageQueue.close(), closeDatabase()]);
+    console.log(`Received ${signal}; closing HTTP, WebSocket, RabbitMQ, and PostgreSQL connections.`);
+    const httpClosed = new Promise((resolve, reject) => {
+      server.close((error) => (error ? reject(error) : resolve()));
+    });
+    await Promise.all([httpClosed, realtimeHub.close(), messageQueue.close(), closeDatabase()]);
   }
   process.once("SIGINT", () => {
     shutdown("SIGINT").catch((error) => {
@@ -420,6 +426,11 @@ async function start() {
 
 start().catch(async (error) => {
   console.error("Could not start the sensor dashboard. Check RabbitMQ, PostgreSQL, and their connection URLs:", error);
+  if (realtimeHub) {
+    await realtimeHub.close().catch((closeError) => {
+      console.error("Could not close the WebSocket server:", closeError);
+    });
+  }
   if (messageQueue) {
     await messageQueue.close().catch((closeError) => {
       console.error("Could not close the RabbitMQ connection:", closeError);

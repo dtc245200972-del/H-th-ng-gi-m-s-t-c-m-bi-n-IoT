@@ -49,6 +49,7 @@ Nhấn **Ctrl + C** để dừng ứng dụng. Dừng broker bằng `docker comp
 - Giá trị bằng ngưỡng được xem là `normal`; thấp hơn `minThreshold` là `below_threshold`; cao hơn `maxThreshold` là `above_threshold`. Mỗi cảm biến giữ tối đa 500 số đo gần nhất.
 - Mỗi lần cảm biến vượt ngưỡng sẽ tạo một cảnh báo mức `warning` và đưa sự kiện bền vững vào hàng đợi `sensor.alerts`. Các lần vượt cùng chiều được gộp thành một cảnh báo đang hoạt động; số lần xuất hiện và giá trị gần nhất được cập nhật. Khi cảm biến gửi số đo bình thường, cảnh báo được đánh dấu đã xử lý; xác nhận cảnh báo không tự đóng cảnh báo.
 - Sự kiện cảnh báo được ghi vào PostgreSQL cùng outbox trước khi gửi RabbitMQ, giúp thử gửi lại khi broker tạm thời gặp lỗi. Giao diện hiển thị cảnh báo đang hoạt động, trạng thái xác nhận/xử lý và hỗ trợ xác nhận cảnh báo chưa xử lý.
+- Dashboard kết nối WebSocket tại `/ws`; Worker phát sự kiện `alert.created` và `sensor.updated` để cập nhật cảnh báo/trạng thái không cần tải lại trang. Server theo dõi client đang kết nối; trình duyệt tự kết nối lại với thời gian chờ tăng dần khi mất mạng.
 - Khi khởi động lần đầu sau nâng cấp, dữ liệu cũ trong `data/readings.json` được nhập vào PostgreSQL một lần. Thông tin cảm biến vẫn được lưu trong `data/sensors.json`.
 - Lỗi xử lý tạm thời được chuyển qua hàng đợi retry với độ trễ 5 giây, tối đa 3 lần retry; sau đó thông điệp được đưa vào `sensor.readings.dead`.
 - Thông điệp sai định dạng hoặc không hợp lệ được chuyển thẳng vào dead-letter queue. Có thể kiểm tra queue và thông điệp tại RabbitMQ Management.
@@ -69,6 +70,8 @@ Nhấn **Ctrl + C** để dừng ứng dụng. Dừng broker bằng `docker comp
 | `POST` | `/alerts/{id}/acknowledge` | Xác nhận cảnh báo đang mở |
 
 Tạo/cập nhật cảm biến cần `code`, `name`, `type`, `unit`, `location`. Ngưỡng nhận số hoặc `null`; ngưỡng dưới phải nhỏ hơn ngưỡng trên. Mã cảm biến không phân biệt chữ hoa/chữ thường và phải duy nhất.
+
+WebSocket dùng cùng host/cổng với Dashboard, đường dẫn `/ws`. Các thông điệp JSON có dạng `{"type":"alert.created","data":{...}}`, `{"type":"sensor.updated","data":{...}}` hoặc `{"type":"clients.count","data":{"count":1}}`.
 
 Gửi số đo bằng JSON `{"value": 25.4}`. Ví dụ phản hồi `202`:
 

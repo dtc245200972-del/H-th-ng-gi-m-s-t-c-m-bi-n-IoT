@@ -45,6 +45,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .connection-card small { margin-top: 4px; color: #8794ab; font-size: 10px; }
 .live-dot, .foot-dot { display: inline-block; flex: 0 0 auto; width: 7px; height: 7px; border-radius: 50%; }
 .connection-card > .live-dot { margin-left: auto; background: #39d39c; box-shadow: 0 0 0 3px #39d39c20; }
+.connection-card > .live-dot.offline { background: #f27b68; box-shadow: 0 0 0 3px #f27b6820; }
 .profile { display: flex; align-items: center; gap: 10px; padding: 14px 5px 2px; border-top: 1px solid #29344a; }
 .avatar { display: grid; width: 34px; height: 34px; flex: 0 0 34px; place-items: center; color: #dde6ff; border: 1px solid #6075a1; border-radius: 50%; background: #34415b; font-size: 10px; font-weight: 700; }
 .profile-copy { min-width: 0; }

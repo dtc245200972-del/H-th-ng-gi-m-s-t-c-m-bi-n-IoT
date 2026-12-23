@@ -23,6 +23,7 @@ test("worker persists the threshold result and updates sensor status", async () 
   };
   const persisted = [];
   let savedSensorCount = 0;
+  const realtimeEvents = [];
   const processReading = createReadingProcessor({
     sensors: [sensor],
     persistReading: async (reading, readingSensor) => {
@@ -30,6 +31,7 @@ test("worker persists the threshold result and updates sensor status", async () 
       return [];
     },
     saveSensors: async () => { savedSensorCount += 1; },
+    broadcastRealtime: (message) => realtimeEvents.push(message),
   });
 
   await processReading({
@@ -46,6 +48,10 @@ test("worker persists the threshold result and updates sensor status", async () 
   assert.equal(sensor.status, "online");
   assert.equal(sensor.lastSeenAt, "2026-12-23T00:00:00.000Z");
   assert.equal(savedSensorCount, 1);
+  assert.deepEqual(realtimeEvents, [{
+    type: "sensor.updated",
+    data: { id: sensor.id, status: "online", lastSeenAt: "2026-12-23T00:00:00.000Z" },
+  }]);
 });
 
 test("worker publishes and marks pending threshold alerts after persistence", async () => {
@@ -65,6 +71,7 @@ test("worker publishes and marks pending threshold alerts after persistence", as
     persistReading: async () => [{ eventId: event.eventId, payload: event }],
     saveSensors: async () => {},
     markAlertPublished: async (eventId) => actions.push(`marked:${eventId}`),
+    broadcastRealtime: (message) => actions.push(message.type),
   });
 
   await processReading({
@@ -77,7 +84,12 @@ test("worker publishes and marks pending threshold alerts after persistence", as
     publishAlert: async (publishedEvent) => actions.push(`published:${publishedEvent.eventId}`),
   });
 
-  assert.deepEqual(actions, ["published:event-1", "marked:event-1"]);
+  assert.deepEqual(actions, [
+    "sensor.updated",
+    "published:event-1",
+    "marked:event-1",
+    "alert.created",
+  ]);
 });
 
 test("worker rejects a reading whose unit does not match the sensor", async () => {

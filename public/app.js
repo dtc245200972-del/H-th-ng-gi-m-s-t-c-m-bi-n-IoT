@@ -26,6 +26,10 @@ let simulationRefreshTimer = null;
 let simulationSending = false;
 let simulationSuccessCount = 0;
 let simulatorSelectionInitialized = false;
+let realtimeSocket;
+let realtimeReconnectDelay = 1000;
+let realtimeReconnectTimer;
+const receivedAlertEventIds = new Set();
 
 const icons = {
   sensor: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="16" rx="3"/><path d="M9 8h6m-6 4h6m-6 4h3"/></svg>',
@@ -237,6 +241,74 @@ async function loadAlerts(silent = false) {
   } finally {
     alertRefreshButton.classList.remove("loading");
   }
+}
+
+function updateRealtimeStatus(status, connected) {
+  const indicator = document.querySelector("#realtime-indicator");
+  document.querySelector("#realtime-status").textContent = status;
+  indicator.classList.toggle("offline", !connected);
+  indicator.setAttribute("aria-label", connected ? "Đang hoạt động" : "Mất kết nối");
+}
+
+function handleRealtimeMessage(message) {
+  if (message.type === "clients.count") {
+    if (!message.data || !Number.isInteger(message.data.count)) return;
+    document.querySelector("#realtime-client-count").textContent = `${message.data.count} client đang kết nối`;
+    return;
+  }
+  if (message.type === "sensor.updated") {
+    if (!message.data || typeof message.data.id !== "string") return;
+    const sensor = sensorsById.get(message.data.id);
+    if (!sensor) {
+      loadSensors();
+      return;
+    }
+    sensor.status = message.data.status;
+    sensor.lastSeenAt = message.data.lastSeenAt;
+    renderRows();
+    renderSimulatorSensors();
+    return;
+  }
+  if (message.type === "alert.created") {
+    const alert = message.data;
+    if (!alert || typeof alert.eventId !== "string") return;
+    if (receivedAlertEventIds.has(alert.eventId)) return;
+    receivedAlertEventIds.add(alert.eventId);
+    if (receivedAlertEventIds.size > 100) {
+      receivedAlertEventIds.delete(receivedAlertEventIds.values().next().value);
+    }
+    loadAlerts(true);
+    const direction = alert.alertType === "below_threshold" ? "dưới ngưỡng" : "vượt ngưỡng";
+    showToast(`${alert.sensorName}: giá trị ${alert.value} ${alert.unit} ${direction}.`);
+  }
+}
+
+function connectRealtime() {
+  clearTimeout(realtimeReconnectTimer);
+  if (!("WebSocket" in window)) {
+    updateRealtimeStatus("WebSocket không được hỗ trợ", false);
+    return;
+  }
+  const protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const socket = new WebSocket(`${protocol}//${window.location.host}/ws`);
+  realtimeSocket = socket;
+  socket.addEventListener("open", () => {
+    realtimeReconnectDelay = 1000;
+    updateRealtimeStatus("Đã kết nối realtime", true);
+  });
+  socket.addEventListener("message", (event) => {
+    try {
+      handleRealtimeMessage(JSON.parse(event.data));
+    } catch (error) {
+      console.error("Could not process WebSocket message:", error);
+    }
+  });
+  socket.addEventListener("error", () => updateRealtimeStatus("Lỗi kết nối realtime", false));
+  socket.addEventListener("close", () => {
+    updateRealtimeStatus("Mất kết nối · đang thử lại", false);
+    realtimeReconnectTimer = setTimeout(connectRealtime, realtimeReconnectDelay);
+    realtimeReconnectDelay = Math.min(realtimeReconnectDelay * 2, 30000);
+  });
 }
 
 function openDialog(sensor = null) {
@@ -523,4 +595,5 @@ document.querySelector("#export-button").addEventListener("click", () => {
 
 loadSensors();
 loadAlerts();
+connectRealtime();
 setInterval(() => loadAlerts(true), 15000);

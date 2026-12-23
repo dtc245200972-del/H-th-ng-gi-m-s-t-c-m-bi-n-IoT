@@ -10,7 +10,13 @@ function classifyReading(sensor, value) {
   return "normal";
 }
 
-function createReadingProcessor({ sensors, saveSensors, persistReading, markAlertPublished }) {
+function createReadingProcessor({
+  sensors,
+  saveSensors,
+  persistReading,
+  markAlertPublished,
+  broadcastRealtime,
+}) {
   return async function processReading(payload, { publishAlert } = {}) {
     if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
       throw new InvalidMessageError("Reading payload must be a JSON object.");
@@ -47,6 +53,10 @@ function createReadingProcessor({ sensors, saveSensors, persistReading, markAler
     sensor.status = "online";
     sensor.lastSeenAt = payload.recordedAt;
     await saveSensors();
+    broadcastRealtime({
+      type: "sensor.updated",
+      data: { id: sensor.id, status: sensor.status, lastSeenAt: sensor.lastSeenAt },
+    });
     console.log(`Processed sensor reading ${payload.messageId} for ${sensor.code}: ${thresholdStatus}.`);
 
     for (const alert of pendingAlerts) {
@@ -58,6 +68,7 @@ function createReadingProcessor({ sensors, saveSensors, persistReading, markAler
         throw new Error("Alert outbox persistence is not configured.");
       }
       await markAlertPublished(alert.eventId);
+      broadcastRealtime({ type: "alert.created", data: alert.payload });
       console.log(`Published alert event ${alert.eventId} for ${sensor.code}.`);
     }
   };
