@@ -2,6 +2,7 @@ const http = require("node:http");
 const fs = require("node:fs/promises");
 const path = require("node:path");
 const { randomUUID } = require("node:crypto");
+const { connectMessageQueue, InvalidMessageError } = require("./queue");
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.join(__dirname, "data");
@@ -21,6 +22,7 @@ const STATUSES = ["online", "offline"];
 let sensors = [];
 let readingsBySensor = {};
 let pendingWrite = Promise.resolve();
+let messageQueue;
 
 function sendJson(response, statusCode, data) {
   response.writeHead(statusCode, {
@@ -100,12 +102,13 @@ function validateSensor(input, existingSensor) {
 
 function saveJsonFile(filePath, data) {
   const contents = `${JSON.stringify(data, null, 2)}\n`;
-  pendingWrite = pendingWrite.then(async () => {
+  const operation = pendingWrite.then(async () => {
     const temporaryFile = `${filePath}.tmp`;
     await fs.writeFile(temporaryFile, contents, "utf8");
     await fs.rename(temporaryFile, filePath);
   });
-  return pendingWrite;
+  pendingWrite = operation.catch(() => {});
+  return operation;
 }
 
 function saveSensors() {
@@ -114,6 +117,46 @@ function saveSensors() {
 
 function saveReadings() {
   return saveJsonFile(READINGS_FILE, readingsBySensor);
+}
+
+async function processQueuedReading(input) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) {
+    throw new InvalidMessageError("Reading payload must be a JSON object.");
+  }
+  if (typeof input.messageId !== "string" || !input.messageId || input.messageId.length > 100) {
+    throw new InvalidMessageError("Reading messageId is missing or invalid.");
+  }
+  if (typeof input.sensorId !== "string" || !input.sensorId) {
+    throw new InvalidMessageError("Reading sensorId is missing or invalid.");
+  }
+  if (typeof input.value !== "number" || !Number.isFinite(input.value)) {
+    throw new InvalidMessageError("Reading value must be a finite number.");
+  }
+  if (typeof input.recordedAt !== "string" || !Number.isFinite(Date.parse(input.recordedAt))) {
+    throw new InvalidMessageError("Reading recordedAt must be a valid date.");
+  }
+
+  const sensor = sensors.find((item) => item.id === input.sensorId);
+  if (!sensor) throw new InvalidMessageError(`Sensor ${input.sensorId} no longer exists.`);
+  if (input.unit !== sensor.unit) {
+    throw new InvalidMessageError(`Reading unit does not match sensor ${sensor.code}.`);
+  }
+
+  const sensorReadings = readingsBySensor[input.sensorId] || [];
+  if (sensorReadings.some((reading) => reading.id === input.messageId)) return;
+
+  const reading = {
+    id: input.messageId,
+    value: input.value,
+    unit: sensor.unit,
+    recordedAt: input.recordedAt,
+  };
+  sensorReadings.push(reading);
+  readingsBySensor[input.sensorId] = sensorReadings.slice(-MAX_READINGS_PER_SENSOR);
+  sensor.status = "online";
+  sensor.lastSeenAt = reading.recordedAt;
+  await Promise.all([saveReadings(), saveSensors()]);
+  console.log(`Processed sensor reading ${reading.id} for ${sensor.code}.`);
 }
 
 async function serveStatic(request, response, pathname) {
@@ -202,19 +245,27 @@ async function handleRequest(request, response) {
         return;
       }
 
-      const reading = {
-        id: randomUUID(),
+      const payload = {
+        messageId: randomUUID(),
+        sensorId: id,
         value: input.value,
         unit: sensor.unit,
         recordedAt: new Date().toISOString(),
       };
-      const sensorReadings = readingsBySensor[id] || [];
-      sensorReadings.push(reading);
-      readingsBySensor[id] = sensorReadings.slice(-MAX_READINGS_PER_SENSOR);
-      sensor.status = "online";
-      sensor.lastSeenAt = reading.recordedAt;
-      await Promise.all([saveReadings(), saveSensors()]);
-      sendJson(response, 201, reading);
+      try {
+        await messageQueue.publishReading(payload);
+      } catch (error) {
+        console.error("Could not publish sensor reading to RabbitMQ:", error);
+        sendJson(response, 503, { error: "RabbitMQ could not accept the reading. Please retry." });
+        return;
+      }
+      sendJson(response, 202, {
+        messageId: payload.messageId,
+        status: "queued",
+        value: payload.value,
+        unit: payload.unit,
+        queuedAt: payload.recordedAt,
+      });
       return;
     }
 
@@ -317,6 +368,7 @@ async function start() {
     await fs.writeFile(READINGS_FILE, "{}\n", "utf8");
   }
 
+  messageQueue = await connectMessageQueue(processQueuedReading);
   const server = http.createServer((request, response) => {
     handleRequest(request, response).catch((error) => {
       console.error("Request failed:", error);
@@ -327,9 +379,30 @@ async function start() {
   server.listen(PORT, () => {
     console.log(`IoT sensor dashboard running at http://localhost:${PORT}`);
   });
+
+  let shuttingDown = false;
+  async function shutdown(signal) {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}; closing HTTP server and RabbitMQ connection.`);
+    server.close();
+    await messageQueue.close();
+  }
+  process.once("SIGINT", () => {
+    shutdown("SIGINT").catch((error) => {
+      console.error("Could not shut down cleanly:", error);
+      process.exitCode = 1;
+    });
+  });
+  process.once("SIGTERM", () => {
+    shutdown("SIGTERM").catch((error) => {
+      console.error("Could not shut down cleanly:", error);
+      process.exitCode = 1;
+    });
+  });
 }
 
 start().catch((error) => {
-  console.error("Could not start the sensor dashboard:", error);
+  console.error("Could not start the sensor dashboard. Check that RabbitMQ is running and RABBITMQ_URL is correct:", error);
   process.exitCode = 1;
 });

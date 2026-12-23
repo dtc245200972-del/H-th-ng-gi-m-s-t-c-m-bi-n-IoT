@@ -19,6 +19,7 @@ let sensors = [];
 let editingId = null;
 let toastTimeout;
 let simulationTimer = null;
+let simulationRefreshTimer = null;
 let simulationSending = false;
 let simulationSuccessCount = 0;
 let simulatorSelectionInitialized = false;
@@ -139,7 +140,7 @@ function renderSimulatorSensors() {
       if (result) {
         resultClass = result.success ? "success" : "failure";
         resultLabel = result.success
-          ? `${escapeHtml(result.value)} ${escapeHtml(result.unit)}`
+          ? `${escapeHtml(result.value)} ${escapeHtml(result.unit)} · Đã xếp hàng`
           : `Lỗi: ${escapeHtml(result.message)}`;
       }
       return `<label class="simulator-sensor-row">
@@ -160,12 +161,12 @@ function renderSimulatorSensors() {
   document.querySelector("#create-demo-sensors").disabled = Boolean(simulationTimer);
   document.querySelector("#start-simulation-button").disabled = Boolean(simulationTimer) || selectedCount === 0;
   document.querySelector("#stop-simulation-button").disabled = !simulationTimer;
-  document.querySelector("#simulation-success-count").textContent = `${simulationSuccessCount} lần gửi thành công`;
+  document.querySelector("#simulation-success-count").textContent = `${simulationSuccessCount} thông điệp đã xếp hàng`;
 
   if (recentSimulationLog.length) {
     simulationLog.innerHTML = recentSimulationLog.map((entry) => `
       <div class="simulation-log-entry ${entry.success ? "success" : "failure"}">
-        <span>${escapeHtml(entry.name)} · ${entry.success ? `${escapeHtml(entry.value)} ${escapeHtml(entry.unit)}` : `Lỗi: ${escapeHtml(entry.message)}`}</span>
+        <span>${escapeHtml(entry.name)} · ${entry.success ? `${escapeHtml(entry.value)} ${escapeHtml(entry.unit)} · đã xếp hàng` : `Lỗi: ${escapeHtml(entry.message)}`}</span>
         <time>${escapeHtml(entry.time)}</time>
       </div>`).join("");
   } else {
@@ -286,11 +287,15 @@ async function sendSimulationBatch() {
         method: "POST",
         body: JSON.stringify({ value }),
       });
-      sensor.status = "online";
-      sensor.lastSeenAt = reading.recordedAt;
-      sensorsById.set(sensor.id, sensor);
       simulationSuccessCount += 1;
-      return { id: sensor.id, name: sensor.name, success: true, value: reading.value, unit: reading.unit };
+      return {
+        id: sensor.id,
+        name: sensor.name,
+        success: true,
+        value: reading.value,
+        unit: reading.unit,
+        messageId: reading.messageId,
+      };
     } catch (error) {
       return { id: sensor.id, name: sensor.name, success: false, value, unit: sensor.unit, message: error.message };
     }
@@ -316,13 +321,16 @@ function startSimulation() {
   status.textContent = `Đang mô phỏng ${selected.length} cảm biến · gửi mỗi ${Number(document.querySelector("#simulation-interval").value) / 1000} giây`;
   status.classList.add("running");
   simulationTimer = setInterval(sendSimulationBatch, Number(document.querySelector("#simulation-interval").value));
+  simulationRefreshTimer = setInterval(loadSensors, 2000);
   renderSimulatorSensors();
   sendSimulationBatch();
 }
 
 function stopSimulation() {
   if (simulationTimer) clearInterval(simulationTimer);
+  if (simulationRefreshTimer) clearInterval(simulationRefreshTimer);
   simulationTimer = null;
+  simulationRefreshTimer = null;
   const status = document.querySelector("#simulation-status");
   status.textContent = "Đã dừng mô phỏng. Lịch sử gửi vẫn được giữ trong hộp thoại.";
   status.classList.remove("running");
