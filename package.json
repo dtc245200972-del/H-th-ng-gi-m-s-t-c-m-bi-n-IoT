@@ -6,7 +6,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "check": "node --check server.js && node --check queue.js && node --check database.js && node --check worker.js && node --check realtime.js && node --check public/app.js && node --check tests/queue.test.js && node --check tests/worker.test.js && node --check tests/realtime.test.js",
+    "check": "node --check server.js && node --check queue.js && node --check database.js && node --check worker.js && node --check realtime.js && node --check public/app.js && node --check tests/queue.test.js && node --check tests/worker.test.js && node --check tests/realtime.test.js && node --check tests/database.test.js",
     "test": "node --test"
   },
   "dependencies": {

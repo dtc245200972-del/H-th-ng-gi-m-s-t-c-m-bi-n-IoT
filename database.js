@@ -229,6 +229,39 @@ async function getLatestReading(sensorId) {
   return result.rows[0] || null;
 }
 
+async function searchReadings(sensorId, filters) {
+  const conditions = ["sensor_id = $1"];
+  const parameters = [sensorId];
+  const addCondition = (sql, value) => {
+    parameters.push(value);
+    conditions.push(sql.replace("?", `$${parameters.length}`));
+  };
+
+  if (filters.start) addCondition("recorded_at >= ?", filters.start);
+  if (filters.end) addCondition("recorded_at <= ?", filters.end);
+  if (filters.minValue !== null) addCondition("value >= ?", filters.minValue);
+  if (filters.maxValue !== null) addCondition("value <= ?", filters.maxValue);
+  if (filters.thresholdStatus) addCondition("threshold_status = ?", filters.thresholdStatus);
+
+  const whereClause = conditions.join(" AND ");
+  const countResult = await pool.query(
+    `SELECT COUNT(*) AS total FROM sensor_readings WHERE ${whereClause}`,
+    parameters,
+  );
+  const limitParameter = parameters.length + 1;
+  const offsetParameter = parameters.length + 2;
+  const result = await pool.query(
+    `SELECT id, sensor_id AS "sensorId", value, unit,
+            recorded_at AS "recordedAt", threshold_status AS "thresholdStatus"
+     FROM sensor_readings
+     WHERE ${whereClause}
+     ORDER BY recorded_at DESC, processed_at DESC, id DESC
+     LIMIT $${limitParameter} OFFSET $${offsetParameter}`,
+    [...parameters, filters.limit, (filters.page - 1) * filters.limit],
+  );
+  return { readings: result.rows, total: Number(countResult.rows[0].total) };
+}
+
 async function getAlerts(status, limit) {
   let whereClause = "";
   const parameters = [limit];
@@ -363,6 +396,7 @@ module.exports = {
   getAlerts,
   getLatestReading,
   getReadings,
+  searchReadings,
   initializeDatabase,
   markAlertPublished,
   migrateLegacyReadings,

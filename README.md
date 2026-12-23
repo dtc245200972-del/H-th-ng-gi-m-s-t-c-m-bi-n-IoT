@@ -65,7 +65,7 @@ Nhấn **Ctrl + C** để dừng ứng dụng. Dừng broker bằng `docker comp
 | `PUT` | `/sensors/{id}` | Cập nhật cảm biến |
 | `DELETE` | `/sensors/{id}` | Xóa cảm biến |
 | `POST` | `/sensors/{id}/readings` | Đưa một số đo vào RabbitMQ |
-| `GET` | `/sensors/{id}/readings?limit=20` | Lấy số đo và trạng thái ngưỡng đã xử lý từ PostgreSQL |
+| `GET` | `/sensors/{id}/readings?limit=20` | Lấy lịch sử số đo đã xử lý; có thể lọc bằng `start`, `end`, `minValue`, `maxValue`, `thresholdStatus` và phân trang bằng `page`, `limit` |
 | `GET` | `/sensors/{id}/readings/latest` | Lấy số đo mới nhất đã xử lý; trả `null` nếu cảm biến chưa có số đo |
 | `GET` | `/alerts?status=active&limit=100` | Lấy cảnh báo (`active`, `open`, `acknowledged`, `resolved`, `all`; tối đa 200) và bộ đếm trạng thái |
 | `POST` | `/alerts/{id}/acknowledge` | Xác nhận cảnh báo đang mở |
@@ -86,7 +86,7 @@ Gửi số đo bằng JSON `{"value": 25.4}`. Ví dụ phản hồi `202`:
 }
 ```
 
-Thông điệp chỉ xuất hiện trong `GET /sensors/{id}/readings` sau khi consumer xử lý thành công; mỗi dòng có `thresholdStatus`. Dashboard **Dữ liệu mới nhất** cho phép chọn loại/cảm biến, xem giá trị, thời điểm đo và trạng thái bình thường/cảnh báo, đồng thời làm mới thủ công; số đo đang theo dõi cũng cập nhật qua WebSocket. Giao diện **Mô phỏng dữ liệu** hỗ trợ nhiều cảm biến và chu kỳ gửi 1, 5, 10, 30 hoặc 60 giây.
+Thông điệp chỉ xuất hiện trong `GET /sensors/{id}/readings` sau khi consumer xử lý thành công; mỗi dòng có `thresholdStatus`. Khi có tham số lọc hoặc `page`, API trả `{readings, total, page, limit, totalPages}`; nếu chỉ dùng `limit` hoặc không có tham số mới, API vẫn trả mảng như trước. Dashboard **Dữ liệu mới nhất** cho phép chọn loại/cảm biến, xem giá trị, thời điểm đo và trạng thái bình thường/cảnh báo, đồng thời làm mới thủ công; số đo đang theo dõi cũng cập nhật qua WebSocket. Khu vực **Lịch sử dữ liệu** hỗ trợ khoảng thời gian, giá trị, trạng thái, biểu đồ và phân trang. Giao diện **Mô phỏng dữ liệu** hỗ trợ nhiều cảm biến và chu kỳ gửi 1, 5, 10, 30 hoặc 60 giây.
 
 `active` bao gồm cả cảnh báo đang mở và đã xác nhận. Chỉ cảnh báo `open` mới có thể xác nhận; cảnh báo đã xác nhận vẫn hoạt động cho đến khi một số đo bình thường giải quyết nó.
 

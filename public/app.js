@@ -17,6 +17,9 @@ const refreshButton = document.querySelector("#refresh-button");
 const latestTypeFilter = document.querySelector("#latest-type-filter");
 const latestSensorSelect = document.querySelector("#latest-sensor-select");
 const latestRefreshButton = document.querySelector("#latest-refresh-button");
+const historySensorSelect = document.querySelector("#history-sensor-select");
+const historyForm = document.querySelector("#history-filter-form");
+const historySearchButton = document.querySelector("#history-search-button");
 const sensorsById = new Map();
 const selectedSimulatorIds = new Set();
 const simulationResults = new Map();
@@ -33,6 +36,10 @@ let realtimeSocket;
 let realtimeReconnectDelay = 1000;
 let realtimeReconnectTimer;
 let latestReadingRequestId = 0;
+let historyRequestId = 0;
+let historyCurrentPage = 0;
+let historyReadings = [];
+let historyLoading = false;
 const receivedAlertEventIds = new Set();
 
 const icons = {
@@ -194,6 +201,7 @@ async function loadSensors() {
     renderRows();
     renderSimulatorSensors();
     populateLatestSensorFilters();
+    populateHistorySensorSelect();
   } catch (error) {
     showToast(`Không thể tải danh sách cảm biến: ${error.message}`, true);
   } finally {
@@ -278,6 +286,191 @@ async function loadLatestReading() {
     }
   } finally {
     if (requestId === latestReadingRequestId) latestRefreshButton.classList.remove("loading");
+  }
+}
+
+function populateHistorySensorSelect() {
+  const previousSensorId = historySensorSelect.value;
+  historySensorSelect.innerHTML = sensors.map(
+    (sensor) => `<option value="${escapeHtml(sensor.id)}">${escapeHtml(sensor.name)} · ${escapeHtml(sensor.code)}</option>`,
+  ).join("");
+  const selectedSensor = sensors.find((sensor) => sensor.id === previousSensorId) || sensors[0];
+  historySensorSelect.value = selectedSensor ? selectedSensor.id : "";
+  historySensorSelect.disabled = sensors.length === 0;
+  historySearchButton.disabled = sensors.length === 0 || historyLoading;
+  if (!selectedSensor) {
+    historyRequestId += 1;
+    historyLoading = false;
+    historySearchButton.disabled = true;
+    historySearchButton.textContent = "Tra cứu dữ liệu";
+    historyCurrentPage = 0;
+    historyReadings = [];
+    document.querySelector("#history-table-body").replaceChildren();
+    document.querySelector("#history-results-label").textContent = "Chưa có cảm biến để tra cứu";
+    document.querySelector("#history-page-label").textContent = "Trang 0 / 0";
+    document.querySelector("#history-previous-button").disabled = true;
+    document.querySelector("#history-next-button").disabled = true;
+    drawHistoryChart([]);
+  } else if (selectedSensor.id !== previousSensorId) {
+    loadHistory(1);
+  }
+}
+
+function renderHistory(result) {
+  historyReadings = result.readings;
+  const labels = {
+    normal: "Bình thường",
+    below_threshold: "Dưới ngưỡng",
+    above_threshold: "Vượt ngưỡng",
+  };
+  document.querySelector("#history-table-body").innerHTML = historyReadings.map((reading) => `
+    <tr>
+      <td>${escapeHtml(formatAlertDate(reading.recordedAt))}</td>
+      <td><strong>${escapeHtml(reading.value)} ${escapeHtml(reading.unit)}</strong></td>
+      <td><span class="alert-status ${reading.thresholdStatus === "normal" ? "alert-status-resolved" : "alert-status-open"}">${labels[reading.thresholdStatus]}</span></td>
+    </tr>`).join("");
+  document.querySelector("#history-results-label").textContent = `${result.total} số đo phù hợp`;
+  historyCurrentPage = result.page;
+  document.querySelector("#history-page-label").textContent = result.totalPages
+    ? `Trang ${result.page} / ${result.totalPages}`
+    : "Trang 0 / 0";
+  document.querySelector("#history-previous-button").disabled = result.page <= 1;
+  document.querySelector("#history-next-button").disabled = result.page >= result.totalPages;
+  drawHistoryChart(historyReadings);
+}
+
+function drawHistoryChart(readings) {
+  const canvas = document.querySelector("#history-chart");
+  const empty = document.querySelector("#history-chart-empty");
+  if (!readings.length) {
+    canvas.hidden = true;
+    empty.hidden = false;
+    return;
+  }
+
+  canvas.hidden = false;
+  empty.hidden = true;
+  const ratio = window.devicePixelRatio || 1;
+  const width = canvas.clientWidth;
+  const height = 220;
+  canvas.width = width * ratio;
+  canvas.height = height * ratio;
+  const context = canvas.getContext("2d");
+  context.scale(ratio, ratio);
+  context.clearRect(0, 0, width, height);
+
+  const values = readings.map((reading) => reading.value);
+  const minimum = Math.min(...values);
+  const maximum = Math.max(...values);
+  const valueRange = maximum - minimum || Math.max(Math.abs(maximum) * 0.1, 1);
+  const chartMinimum = minimum - valueRange * 0.05;
+  const chartMaximum = maximum + valueRange * 0.05;
+  const range = chartMaximum - chartMinimum;
+  const padding = { top: 16, right: 16, bottom: 30, left: 44 };
+  const chartWidth = Math.max(width - padding.left - padding.right, 1);
+  const chartHeight = height - padding.top - padding.bottom;
+  const sortedReadings = [...readings].sort(
+    (a, b) => Date.parse(a.recordedAt) - Date.parse(b.recordedAt),
+  );
+  const startTime = Date.parse(sortedReadings[0].recordedAt);
+  const endTime = Date.parse(sortedReadings[sortedReadings.length - 1].recordedAt);
+  const timeRange = endTime - startTime;
+  const points = sortedReadings.map((reading) => ({
+      x: padding.left + (timeRange === 0
+        ? chartWidth / 2
+        : ((Date.parse(reading.recordedAt) - startTime) / timeRange) * chartWidth),
+      y: padding.top + ((chartMaximum - reading.value) / range) * chartHeight,
+      reading,
+    }));
+
+  context.font = "10px DM Sans, sans-serif";
+  context.textAlign = "right";
+  context.fillStyle = "#8993a5";
+  for (let index = 0; index < 4; index += 1) {
+    const fraction = index / 3;
+    const y = padding.top + fraction * chartHeight;
+    const value = chartMaximum - fraction * range;
+    context.strokeStyle = "#e9edf4";
+    context.beginPath();
+    context.moveTo(padding.left, y);
+    context.lineTo(width - padding.right, y);
+    context.stroke();
+    context.fillText(Number(value.toPrecision(4)).toString(), padding.left - 7, y + 3);
+  }
+
+  context.beginPath();
+  points.forEach((point, index) => {
+    if (index === 0) context.moveTo(point.x, point.y);
+    else context.lineTo(point.x, point.y);
+  });
+  context.strokeStyle = "#4778f5";
+  context.lineWidth = 2;
+  context.stroke();
+  points.forEach((point) => {
+    context.beginPath();
+    context.arc(point.x, point.y, 3, 0, Math.PI * 2);
+    context.fillStyle = point.reading.thresholdStatus === "normal" ? "#20b582" : "#e0784e";
+    context.fill();
+  });
+
+  context.textAlign = "left";
+  context.fillStyle = "#8993a5";
+  context.fillText(formatAlertDate(points[0].reading.recordedAt), padding.left, height - 7);
+  const lastLabel = formatAlertDate(points[points.length - 1].reading.recordedAt);
+  context.textAlign = "right";
+  context.fillText(lastLabel, width - padding.right, height - 7);
+}
+
+async function loadHistory(page = 1) {
+  const sensorId = historySensorSelect.value;
+  const sensor = sensorsById.get(sensorId);
+  if (!sensorId || !sensor) return;
+
+  const requestId = ++historyRequestId;
+  const params = new URLSearchParams({ page: String(page), limit: "50" });
+  for (const [fieldId, parameter] of [
+    ["history-start", "start"],
+    ["history-end", "end"],
+    ["history-min-value", "minValue"],
+    ["history-max-value", "maxValue"],
+    ["history-status-filter", "thresholdStatus"],
+  ]) {
+    const value = document.querySelector(`#${fieldId}`).value;
+    if (!value) continue;
+    if (parameter === "start" || parameter === "end") {
+      const timestamp = new Date(value);
+      if (!Number.isFinite(timestamp.getTime())) {
+        document.querySelector("#history-error").textContent = `${parameter} không hợp lệ.`;
+        document.querySelector("#history-error").hidden = false;
+        return;
+      }
+      params.set(parameter, timestamp.toISOString());
+    } else {
+      params.set(parameter, value);
+    }
+  }
+
+  const error = document.querySelector("#history-error");
+  error.hidden = true;
+  historyLoading = true;
+  historySearchButton.disabled = true;
+  historySearchButton.textContent = "Đang tra cứu...";
+  try {
+    const result = await request(
+      `/sensors/${encodeURIComponent(sensorId)}/readings?${params.toString()}`,
+    );
+    if (requestId === historyRequestId) renderHistory(result);
+  } catch (requestError) {
+    if (requestId === historyRequestId) {
+      error.textContent = `Không thể tra cứu lịch sử: ${requestError.message}`;
+      error.hidden = false;
+    }
+  } finally {
+    if (requestId === historyRequestId) {
+      historyLoading = false;
+      historySearchButton.disabled = sensors.length === 0;
+      historySearchButton.textContent = "Tra cứu dữ liệu";
+    }
   }
 }
 
@@ -598,6 +791,18 @@ document.querySelector("#refresh-button").addEventListener("click", loadSensors)
 latestTypeFilter.addEventListener("change", populateLatestSensorFilters);
 latestSensorSelect.addEventListener("change", loadLatestReading);
 latestRefreshButton.addEventListener("click", loadLatestReading);
+historySensorSelect.addEventListener("change", () => loadHistory(1));
+historyForm.addEventListener("submit", (event) => {
+  event.preventDefault();
+  loadHistory(1);
+});
+document.querySelector("#history-previous-button").addEventListener("click", () => {
+  if (historyCurrentPage > 1) loadHistory(historyCurrentPage - 1);
+});
+document.querySelector("#history-next-button").addEventListener("click", () => {
+  loadHistory(historyCurrentPage + 1);
+});
+window.addEventListener("resize", () => drawHistoryChart(historyReadings));
 alertRefreshButton.addEventListener("click", () => loadAlerts());
 alertStatusFilter.addEventListener("change", () => loadAlerts());
 document.querySelector("#simulator-button").addEventListener("click", openSimulator);

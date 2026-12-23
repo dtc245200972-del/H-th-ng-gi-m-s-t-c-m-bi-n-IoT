@@ -16,6 +16,7 @@ const {
   initializeDatabase,
   markAlertPublished,
   migrateLegacyReadings,
+  searchReadings,
   saveReading,
 } = require("./database");
 const { classifyReading, createReadingProcessor } = require("./worker");
@@ -233,6 +234,84 @@ async function handleRequest(request, response) {
     if (request.method === "GET") {
       if (isLatestReadingRoute) {
         sendJson(response, 200, await getLatestReading(id));
+        return;
+      }
+      const historyFiltersPresent = ["start", "end", "minValue", "maxValue", "thresholdStatus", "page"]
+        .some((key) => url.searchParams.has(key));
+      if (historyFiltersPresent) {
+        const page = url.searchParams.has("page") ? Number(url.searchParams.get("page")) : 1;
+        const limit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 50;
+        if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+          sendJson(response, 400, { error: "limit must be an integer between 1 and 100." });
+          return;
+        }
+        if (
+          !Number.isSafeInteger(page) ||
+          page < 1 ||
+          !Number.isSafeInteger((page - 1) * limit)
+        ) {
+          sendJson(response, 400, { error: "page must be a positive integer." });
+          return;
+        }
+        const parseDate = (key) => {
+          if (!url.searchParams.has(key)) return null;
+          const value = url.searchParams.get(key);
+          const timestamp = Date.parse(value);
+          if (!value || !Number.isFinite(timestamp)) return undefined;
+          return new Date(timestamp).toISOString();
+        };
+        const start = parseDate("start");
+        const end = parseDate("end");
+        if (start === undefined || end === undefined) {
+          sendJson(response, 400, { error: "start and end must be valid date/time values." });
+          return;
+        }
+        if (start && end && Date.parse(start) > Date.parse(end)) {
+          sendJson(response, 400, { error: "start must be earlier than or equal to end." });
+          return;
+        }
+        const parseValue = (key) => {
+          if (!url.searchParams.has(key)) return null;
+          const raw = url.searchParams.get(key);
+          const value = Number(raw);
+          return raw && Number.isFinite(value) ? value : undefined;
+        };
+        const minValue = parseValue("minValue");
+        const maxValue = parseValue("maxValue");
+        if (minValue === undefined || maxValue === undefined) {
+          sendJson(response, 400, { error: "minValue and maxValue must be finite numbers." });
+          return;
+        }
+        if (minValue !== null && maxValue !== null && minValue > maxValue) {
+          sendJson(response, 400, { error: "minValue must be less than or equal to maxValue." });
+          return;
+        }
+        const thresholdStatus = url.searchParams.get("thresholdStatus");
+        if (
+          thresholdStatus &&
+          !["normal", "below_threshold", "above_threshold"].includes(thresholdStatus)
+        ) {
+          sendJson(response, 400, {
+            error: "thresholdStatus must be normal, below_threshold, or above_threshold.",
+          });
+          return;
+        }
+        const result = await searchReadings(id, {
+          start,
+          end,
+          minValue,
+          maxValue,
+          thresholdStatus: thresholdStatus || null,
+          page,
+          limit,
+        });
+        sendJson(response, 200, {
+          readings: result.readings,
+          total: result.total,
+          page,
+          limit,
+          totalPages: Math.ceil(result.total / limit),
+        });
         return;
       }
       const requestedLimit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 100;

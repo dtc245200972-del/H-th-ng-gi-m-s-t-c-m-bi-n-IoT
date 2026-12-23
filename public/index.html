@@ -155,6 +155,48 @@
             </div>
           </section>
 
+          <section class="sensor-panel history-panel" id="reading-history" aria-labelledby="reading-history-title">
+            <div class="panel-heading">
+              <div>
+                <h2 id="reading-history-title">Lịch sử dữ liệu cảm biến</h2>
+                <p>Tra cứu, lọc và xem biểu đồ số đo trong khoảng thời gian đã chọn.</p>
+              </div>
+            </div>
+            <form class="history-filters" id="history-filter-form">
+              <label class="history-field"><span>Cảm biến</span><select id="history-sensor-select" required><option value="">Chọn cảm biến</option></select></label>
+              <label class="history-field"><span>Từ thời điểm</span><input id="history-start" type="datetime-local"></label>
+              <label class="history-field"><span>Đến thời điểm</span><input id="history-end" type="datetime-local"></label>
+              <label class="history-field"><span>Giá trị từ</span><input id="history-min-value" type="number" step="any" placeholder="Không giới hạn"></label>
+              <label class="history-field"><span>Giá trị đến</span><input id="history-max-value" type="number" step="any" placeholder="Không giới hạn"></label>
+              <label class="history-field"><span>Trạng thái</span><select id="history-status-filter"><option value="">Tất cả trạng thái</option><option value="normal">Bình thường</option><option value="below_threshold">Dưới ngưỡng</option><option value="above_threshold">Vượt ngưỡng</option></select></label>
+              <button class="button button-primary history-search-button" id="history-search-button" type="submit">Tra cứu dữ liệu</button>
+            </form>
+            <div class="history-error" id="history-error" role="alert" hidden></div>
+            <div class="history-chart-wrap">
+              <h3>Biểu đồ theo thời gian</h3>
+              <div class="history-chart-empty" id="history-chart-empty" hidden>Không có số đo để hiển thị trong khoảng đã chọn.</div>
+              <canvas id="history-chart" role="img" aria-label="Biểu đồ lịch sử số đo theo thời gian"></canvas>
+            </div>
+            <div class="table-wrap">
+              <table>
+                <thead><tr>
+                  <th><span class="th-label">THỜI ĐIỂM ĐO</span></th>
+                  <th><span class="th-label">GIÁ TRỊ</span></th>
+                  <th><span class="th-label">TRẠNG THÁI NGƯỠNG</span></th>
+                </tr></thead>
+                <tbody id="history-table-body"></tbody>
+              </table>
+            </div>
+            <div class="history-pagination">
+              <span id="history-results-label">Chưa tra cứu dữ liệu</span>
+              <div>
+                <button class="button button-secondary button-small" id="history-previous-button" type="button" disabled>Trước</button>
+                <span id="history-page-label">Trang 0 / 0</span>
+                <button class="button button-secondary button-small" id="history-next-button" type="button" disabled>Tiếp</button>
+              </div>
+            </div>
+          </section>
+
           <section class="sensor-panel" aria-labelledby="sensor-list-title">
             <div class="panel-heading">
               <div>
