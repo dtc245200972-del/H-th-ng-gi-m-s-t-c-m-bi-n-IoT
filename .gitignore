@@ -1,2 +1,2 @@
-data/sensors.json
+data/*.json
 data/*.tmp

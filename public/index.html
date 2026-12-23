@@ -31,6 +31,10 @@
             Cảm biến
             <span class="nav-count" id="nav-count">0</span>
           </a>
+          <button class="nav-link nav-button" id="simulator-nav-button" type="button">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+            Mô phỏng dữ liệu
+          </button>
           <a class="nav-link" href="#thresholds">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16M8 15l4-5 3 2 5-7"/></svg>
             Cảnh báo
@@ -74,10 +78,16 @@
               <h1>Danh sách cảm biến</h1>
               <p class="page-description">Theo dõi, cấu hình và quản lý toàn bộ cảm biến trong hệ thống.</p>
             </div>
-            <button class="button button-primary" id="add-sensor-button" type="button">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m-7-7h14"/></svg>
-              Thêm cảm biến
-            </button>
+            <div class="heading-actions">
+              <button class="button button-secondary" id="simulator-button" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+                Mô phỏng dữ liệu
+              </button>
+              <button class="button button-primary" id="add-sensor-button" type="button">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14m-7-7h14"/></svg>
+                Thêm cảm biến
+              </button>
+            </div>
           </section>
 
           <section class="summary-grid" aria-label="Tổng quan cảm biến">
@@ -185,6 +195,36 @@
           <button class="button button-primary" type="submit" id="save-button">Lưu cảm biến</button>
         </div>
       </form>
+    </dialog>
+    <dialog class="sensor-dialog simulator-dialog" id="simulator-dialog" aria-labelledby="simulator-title">
+      <div class="simulator-content">
+        <div class="dialog-heading">
+          <div>
+            <div class="eyebrow"><span class="eyebrow-line"></span> THIẾT BỊ GIẢ LẬP</div>
+            <h2 id="simulator-title">Mô phỏng dữ liệu cảm biến</h2>
+            <p>Chọn nhiều cảm biến và gửi số đo ngẫu nhiên đến Sensor API theo chu kỳ.</p>
+          </div>
+          <button class="icon-button close-dialog" type="button" id="close-simulator-button" aria-label="Đóng">×</button>
+        </div>
+        <div class="simulator-tools">
+          <button class="button button-secondary button-small" id="create-demo-sensors" type="button">Tạo cảm biến mẫu</button>
+          <label class="interval-field"><span>Chu kỳ gửi</span><select id="simulation-interval"><option value="1000">1 giây</option><option value="5000" selected>5 giây</option><option value="10000">10 giây</option><option value="30000">30 giây</option><option value="60000">60 giây</option></select></label>
+        </div>
+        <div class="simulator-select-all">
+          <label><input id="select-all-simulators" type="checkbox"><span>Chọn tất cả cảm biến</span></label>
+          <span id="simulator-selection-count">0 đã chọn</span>
+        </div>
+        <div class="simulator-sensor-list" id="simulator-sensor-list"></div>
+        <div class="simulation-status" id="simulation-status" role="status">Chưa chạy mô phỏng</div>
+        <div class="simulator-actions">
+          <button class="button button-secondary" id="stop-simulation-button" type="button" disabled>Dừng mô phỏng</button>
+          <button class="button button-primary" id="start-simulation-button" type="button">Bắt đầu gửi dữ liệu</button>
+        </div>
+        <div class="simulation-results">
+          <div class="simulation-results-heading"><strong>Kết quả gửi gần đây</strong><span id="simulation-success-count">0 lần gửi thành công</span></div>
+          <div class="simulation-log" id="simulation-log"><p class="simulation-log-empty">Chưa có dữ liệu gửi.</p></div>
+        </div>
+      </div>
     </dialog>
     <div class="toast-region" id="toast-region" aria-live="polite" aria-atomic="true"></div>
     <script src="/app.js" defer></script>

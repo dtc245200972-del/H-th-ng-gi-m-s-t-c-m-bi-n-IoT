@@ -6,8 +6,10 @@ const { randomUUID } = require("node:crypto");
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_DIR = path.join(__dirname, "data");
 const DATA_FILE = path.join(DATA_DIR, "sensors.json");
+const READINGS_FILE = path.join(DATA_DIR, "readings.json");
 const PUBLIC_DIR = path.join(__dirname, "public");
 const MAX_BODY_BYTES = 1024 * 1024;
+const MAX_READINGS_PER_SENSOR = 500;
 const MIME_TYPES = {
   ".css": "text/css; charset=utf-8",
   ".html": "text/html; charset=utf-8",
@@ -17,6 +19,7 @@ const SENSOR_FIELDS = ["code", "name", "type", "unit", "location"];
 const STATUSES = ["online", "offline"];
 
 let sensors = [];
+let readingsBySensor = {};
 let pendingWrite = Promise.resolve();
 
 function sendJson(response, statusCode, data) {
@@ -95,13 +98,22 @@ function validateSensor(input, existingSensor) {
   return { sensor };
 }
 
-function saveSensors() {
+function saveJsonFile(filePath, data) {
+  const contents = `${JSON.stringify(data, null, 2)}\n`;
   pendingWrite = pendingWrite.then(async () => {
-    const temporaryFile = `${DATA_FILE}.tmp`;
-    await fs.writeFile(temporaryFile, `${JSON.stringify(sensors, null, 2)}\n`, "utf8");
-    await fs.rename(temporaryFile, DATA_FILE);
+    const temporaryFile = `${filePath}.tmp`;
+    await fs.writeFile(temporaryFile, contents, "utf8");
+    await fs.rename(temporaryFile, filePath);
   });
   return pendingWrite;
+}
+
+function saveSensors() {
+  return saveJsonFile(DATA_FILE, sensors);
+}
+
+function saveReadings() {
+  return saveJsonFile(READINGS_FILE, readingsBySensor);
 }
 
 async function serveStatic(request, response, pathname) {
@@ -140,11 +152,75 @@ async function handleRequest(request, response) {
   }
 
   const parts = pathname.split("/").filter(Boolean);
-  if (parts.length > 2 || parts[0] !== "sensors" || (parts.length === 2 && !parts[1])) {
+  if (parts.length > 3 || parts[0] !== "sensors" || (parts.length >= 2 && !parts[1])) {
     sendJson(response, 404, { error: "Not found." });
     return;
   }
   const id = parts[1];
+
+  if (parts.length === 3) {
+    if (parts[2] !== "readings") {
+      sendJson(response, 404, { error: "Not found." });
+      return;
+    }
+
+    const sensor = sensors.find((item) => item.id === id);
+    if (!sensor) {
+      sendJson(response, 404, { error: "Sensor not found." });
+      return;
+    }
+
+    if (request.method === "GET") {
+      const requestedLimit = url.searchParams.has("limit") ? Number(url.searchParams.get("limit")) : 100;
+      if (!Number.isInteger(requestedLimit) || requestedLimit < 1 || requestedLimit > 100) {
+        sendJson(response, 400, { error: "limit must be an integer between 1 and 100." });
+        return;
+      }
+      const readings = readingsBySensor[id] || [];
+      sendJson(response, 200, readings.slice(-requestedLimit));
+      return;
+    }
+
+    if (request.method === "POST") {
+      let input;
+      try {
+        input = await readJsonBody(request);
+      } catch (error) {
+        sendJson(response, error.statusCode || 400, { error: error.message });
+        return;
+      }
+      if (!input || typeof input !== "object" || Array.isArray(input)) {
+        sendJson(response, 400, { error: "Reading details must be a JSON object." });
+        return;
+      }
+      if (typeof input.value !== "number" || !Number.isFinite(input.value)) {
+        sendJson(response, 400, { error: "value must be a finite number." });
+        return;
+      }
+      if (input.unit !== undefined && input.unit !== sensor.unit) {
+        sendJson(response, 400, { error: "Reading unit must match the sensor unit." });
+        return;
+      }
+
+      const reading = {
+        id: randomUUID(),
+        value: input.value,
+        unit: sensor.unit,
+        recordedAt: new Date().toISOString(),
+      };
+      const sensorReadings = readingsBySensor[id] || [];
+      sensorReadings.push(reading);
+      readingsBySensor[id] = sensorReadings.slice(-MAX_READINGS_PER_SENSOR);
+      sensor.status = "online";
+      sensor.lastSeenAt = reading.recordedAt;
+      await Promise.all([saveReadings(), saveSensors()]);
+      sendJson(response, 201, reading);
+      return;
+    }
+
+    sendJson(response, 405, { error: "Method not allowed." });
+    return;
+  }
 
   if (!id && request.method === "GET") {
     sendJson(response, 200, sensors);
@@ -210,7 +286,8 @@ async function handleRequest(request, response) {
 
   if (request.method === "DELETE") {
     sensors.splice(sensorIndex, 1);
-    await saveSensors();
+    delete readingsBySensor[id];
+    await Promise.all([saveSensors(), saveReadings()]);
     response.writeHead(204);
     response.end();
     return;
@@ -228,6 +305,16 @@ async function start() {
   } catch (error) {
     if (error.code !== "ENOENT") throw error;
     await fs.writeFile(DATA_FILE, "[]\n", "utf8");
+  }
+  try {
+    const contents = await fs.readFile(READINGS_FILE, "utf8");
+    readingsBySensor = JSON.parse(contents);
+    if (!readingsBySensor || Array.isArray(readingsBySensor) || typeof readingsBySensor !== "object") {
+      throw new Error("Reading data must be a JSON object.");
+    }
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+    await fs.writeFile(READINGS_FILE, "{}\n", "utf8");
   }
 
   const server = http.createServer((request, response) => {

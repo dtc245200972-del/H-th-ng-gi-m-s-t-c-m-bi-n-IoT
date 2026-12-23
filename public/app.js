@@ -5,13 +5,23 @@ const emptyCopy = document.querySelector("#empty-copy");
 const dialog = document.querySelector("#sensor-dialog");
 const form = document.querySelector("#sensor-form");
 const formError = document.querySelector("#form-error");
+const simulatorDialog = document.querySelector("#simulator-dialog");
+const simulatorSensorList = document.querySelector("#simulator-sensor-list");
+const simulationLog = document.querySelector("#simulation-log");
 const searchInput = document.querySelector("#search-input");
 const statusFilter = document.querySelector("#status-filter");
 const refreshButton = document.querySelector("#refresh-button");
 const sensorsById = new Map();
+const selectedSimulatorIds = new Set();
+const simulationResults = new Map();
+const recentSimulationLog = [];
 let sensors = [];
 let editingId = null;
 let toastTimeout;
+let simulationTimer = null;
+let simulationSending = false;
+let simulationSuccessCount = 0;
+let simulatorSelectionInitialized = false;
 
 const icons = {
   sensor: '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="16" rx="3"/><path d="M9 8h6m-6 4h6m-6 4h3"/></svg>',
@@ -110,6 +120,59 @@ function renderRows() {
   renderSummary();
 }
 
+function renderSimulatorSensors() {
+  const knownIds = new Set(sensors.map((sensor) => sensor.id));
+  for (const id of selectedSimulatorIds) {
+    if (!knownIds.has(id)) selectedSimulatorIds.delete(id);
+  }
+  for (const id of simulationResults.keys()) {
+    if (!knownIds.has(id)) simulationResults.delete(id);
+  }
+
+  if (!sensors.length) {
+    simulatorSensorList.innerHTML = '<div class="simulator-empty">Chưa có cảm biến. Hãy thêm cảm biến hoặc tạo cảm biến mẫu để bắt đầu.</div>';
+  } else {
+    simulatorSensorList.innerHTML = sensors.map((sensor) => {
+      const result = simulationResults.get(sensor.id);
+      let resultLabel = "Chưa gửi";
+      let resultClass = "";
+      if (result) {
+        resultClass = result.success ? "success" : "failure";
+        resultLabel = result.success
+          ? `${escapeHtml(result.value)} ${escapeHtml(result.unit)}`
+          : `Lỗi: ${escapeHtml(result.message)}`;
+      }
+      return `<label class="simulator-sensor-row">
+        <input type="checkbox" data-simulator-id="${escapeHtml(sensor.id)}" ${selectedSimulatorIds.has(sensor.id) ? "checked" : ""} ${simulationTimer ? "disabled" : ""}>
+        <span class="simulator-sensor-copy"><strong>${escapeHtml(sensor.name)}</strong><small>${escapeHtml(sensor.code)} · ${escapeHtml(sensor.type)} (${escapeHtml(sensor.unit)})</small></span>
+        <span class="simulator-sensor-result ${resultClass}">${resultLabel}</span>
+      </label>`;
+    }).join("");
+  }
+
+  const selectedCount = selectedSimulatorIds.size;
+  document.querySelector("#simulator-selection-count").textContent = `${selectedCount} đã chọn`;
+  const selectAll = document.querySelector("#select-all-simulators");
+  selectAll.checked = selectedCount > 0 && selectedCount === sensors.length;
+  selectAll.indeterminate = selectedCount > 0 && selectedCount < sensors.length;
+  selectAll.disabled = !sensors.length || Boolean(simulationTimer);
+  document.querySelector("#simulation-interval").disabled = Boolean(simulationTimer);
+  document.querySelector("#create-demo-sensors").disabled = Boolean(simulationTimer);
+  document.querySelector("#start-simulation-button").disabled = Boolean(simulationTimer) || selectedCount === 0;
+  document.querySelector("#stop-simulation-button").disabled = !simulationTimer;
+  document.querySelector("#simulation-success-count").textContent = `${simulationSuccessCount} lần gửi thành công`;
+
+  if (recentSimulationLog.length) {
+    simulationLog.innerHTML = recentSimulationLog.map((entry) => `
+      <div class="simulation-log-entry ${entry.success ? "success" : "failure"}">
+        <span>${escapeHtml(entry.name)} · ${entry.success ? `${escapeHtml(entry.value)} ${escapeHtml(entry.unit)}` : `Lỗi: ${escapeHtml(entry.message)}`}</span>
+        <time>${escapeHtml(entry.time)}</time>
+      </div>`).join("");
+  } else {
+    simulationLog.innerHTML = '<p class="simulation-log-empty">Chưa có dữ liệu gửi.</p>';
+  }
+}
+
 async function loadSensors() {
   refreshButton.classList.add("loading");
   try {
@@ -117,6 +180,7 @@ async function loadSensors() {
     sensorsById.clear();
     sensors.forEach((sensor) => sensorsById.set(sensor.id, sensor));
     renderRows();
+    renderSimulatorSensors();
   } catch (error) {
     showToast(`Không thể tải danh sách cảm biến: ${error.message}`, true);
   } finally {
@@ -172,6 +236,126 @@ function focusSearchShortcut(event) {
   }
 }
 
+function openSimulator() {
+  if (!simulatorSelectionInitialized && sensors.length) {
+    sensors.forEach((sensor) => selectedSimulatorIds.add(sensor.id));
+    simulatorSelectionInitialized = true;
+  }
+  renderSimulatorSensors();
+  simulatorDialog.showModal();
+}
+
+function getSimulatedValue(sensor) {
+  const description = `${sensor.type} ${sensor.name} ${sensor.unit}`.toLocaleLowerCase();
+  let minimum;
+  let maximum;
+  if (description.includes("nhiệt") || description.includes("temperature") || sensor.unit.toLocaleLowerCase() === "°c") {
+    minimum = 18;
+    maximum = 35;
+  } else if (description.includes("ẩm") || description.includes("humidity") || sensor.unit === "%") {
+    minimum = 35;
+    maximum = 80;
+  } else if (description.includes("ánh sáng") || description.includes("light") || description.includes("lux")) {
+    minimum = 100;
+    maximum = 1000;
+  } else if (sensor.minThreshold !== null && sensor.maxThreshold !== null) {
+    minimum = sensor.minThreshold;
+    maximum = sensor.maxThreshold;
+  } else if (sensor.minThreshold !== null) {
+    minimum = sensor.minThreshold;
+    maximum = sensor.minThreshold + 20;
+  } else if (sensor.maxThreshold !== null) {
+    minimum = sensor.maxThreshold - 20;
+    maximum = sensor.maxThreshold;
+  } else {
+    minimum = 0;
+    maximum = 100;
+  }
+  const value = minimum + Math.random() * (maximum - minimum);
+  return maximum - minimum >= 100 ? Math.round(value) : Math.round(value * 10) / 10;
+}
+
+async function sendSimulationBatch() {
+  if (simulationSending || !simulationTimer) return;
+  simulationSending = true;
+  const activeSensors = sensors.filter((sensor) => selectedSimulatorIds.has(sensor.id));
+  const outcomes = await Promise.all(activeSensors.map(async (sensor) => {
+    const value = getSimulatedValue(sensor);
+    try {
+      const reading = await request(`/sensors/${encodeURIComponent(sensor.id)}/readings`, {
+        method: "POST",
+        body: JSON.stringify({ value }),
+      });
+      sensor.status = "online";
+      sensor.lastSeenAt = reading.recordedAt;
+      sensorsById.set(sensor.id, sensor);
+      simulationSuccessCount += 1;
+      return { id: sensor.id, name: sensor.name, success: true, value: reading.value, unit: reading.unit };
+    } catch (error) {
+      return { id: sensor.id, name: sensor.name, success: false, value, unit: sensor.unit, message: error.message };
+    }
+  }));
+
+  const time = new Intl.DateTimeFormat("vi-VN", { hour: "2-digit", minute: "2-digit", second: "2-digit" }).format(new Date());
+  for (const outcome of outcomes) {
+    const result = { ...outcome, time };
+    simulationResults.set(outcome.id, result);
+    recentSimulationLog.unshift(result);
+  }
+  recentSimulationLog.splice(30);
+  simulationSending = false;
+  renderSimulatorSensors();
+  renderRows();
+}
+
+function startSimulation() {
+  const selected = sensors.filter((sensor) => selectedSimulatorIds.has(sensor.id));
+  if (!selected.length) return;
+
+  const status = document.querySelector("#simulation-status");
+  status.textContent = `Đang mô phỏng ${selected.length} cảm biến · gửi mỗi ${Number(document.querySelector("#simulation-interval").value) / 1000} giây`;
+  status.classList.add("running");
+  simulationTimer = setInterval(sendSimulationBatch, Number(document.querySelector("#simulation-interval").value));
+  renderSimulatorSensors();
+  sendSimulationBatch();
+}
+
+function stopSimulation() {
+  if (simulationTimer) clearInterval(simulationTimer);
+  simulationTimer = null;
+  const status = document.querySelector("#simulation-status");
+  status.textContent = "Đã dừng mô phỏng. Lịch sử gửi vẫn được giữ trong hộp thoại.";
+  status.classList.remove("running");
+  renderSimulatorSensors();
+}
+
+async function createDemoSensors() {
+  const suffix = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`.toUpperCase();
+  const definitions = [
+    { code: `SIM-TEMP-${suffix}`, name: "Cảm biến nhiệt độ giả lập", type: "Nhiệt độ", unit: "°C", minThreshold: 10, maxThreshold: 40 },
+    { code: `SIM-HUM-${suffix}`, name: "Cảm biến độ ẩm giả lập", type: "Độ ẩm", unit: "%", minThreshold: 30, maxThreshold: 85 },
+    { code: `SIM-LIGHT-${suffix}`, name: "Cảm biến ánh sáng giả lập", type: "Ánh sáng", unit: "lux", minThreshold: 100, maxThreshold: 1000 },
+  ];
+  const button = document.querySelector("#create-demo-sensors");
+  button.disabled = true;
+  try {
+    const created = await Promise.all(definitions.map((definition) => request("/sensors", {
+      method: "POST",
+      body: JSON.stringify({ ...definition, location: "Khu vực mô phỏng", status: "offline" }),
+    })));
+    await loadSensors();
+    const createdIds = new Set(created.map((sensor) => sensor.id));
+    createdIds.forEach((id) => selectedSimulatorIds.add(id));
+    simulatorSelectionInitialized = true;
+    renderSimulatorSensors();
+    showToast("Đã tạo 3 cảm biến mẫu. Chọn chu kỳ và bắt đầu mô phỏng.");
+  } catch (error) {
+    showToast(`Không thể tạo cảm biến mẫu: ${error.message}`, true);
+  } finally {
+    button.disabled = Boolean(simulationTimer);
+  }
+}
+
 document.querySelector("#today-label").textContent = new Intl.DateTimeFormat("vi-VN", {
   weekday: "short", day: "numeric", month: "long", year: "numeric",
 }).format(new Date());
@@ -181,6 +365,26 @@ document.querySelector("#empty-add-button").addEventListener("click", () => open
 document.querySelector("#close-dialog-button").addEventListener("click", closeDialog);
 document.querySelector("#cancel-button").addEventListener("click", closeDialog);
 document.querySelector("#refresh-button").addEventListener("click", loadSensors);
+document.querySelector("#simulator-button").addEventListener("click", openSimulator);
+document.querySelector("#simulator-nav-button").addEventListener("click", openSimulator);
+document.querySelector("#close-simulator-button").addEventListener("click", () => simulatorDialog.close());
+document.querySelector("#select-all-simulators").addEventListener("change", (event) => {
+  selectedSimulatorIds.clear();
+  if (event.target.checked) sensors.forEach((sensor) => selectedSimulatorIds.add(sensor.id));
+  renderSimulatorSensors();
+});
+simulatorSensorList.addEventListener("change", (event) => {
+  const checkbox = event.target.closest("input[data-simulator-id]");
+  if (!checkbox) return;
+  const sensor = sensorsById.get(checkbox.dataset.simulatorId);
+  if (!sensor) return;
+  if (checkbox.checked) selectedSimulatorIds.add(sensor.id);
+  else selectedSimulatorIds.delete(sensor.id);
+  renderSimulatorSensors();
+});
+document.querySelector("#start-simulation-button").addEventListener("click", startSimulation);
+document.querySelector("#stop-simulation-button").addEventListener("click", stopSimulation);
+document.querySelector("#create-demo-sensors").addEventListener("click", createDemoSensors);
 searchInput.addEventListener("input", renderRows);
 statusFilter.addEventListener("change", renderRows);
 document.addEventListener("keydown", focusSearchShortcut);
